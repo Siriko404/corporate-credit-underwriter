@@ -1,0 +1,221 @@
+{
+  "expected": {
+    "current_ratio": {
+      "2024": 2.089,
+      "2025": 2.9445
+    },
+    "days_inventory": {
+      "2024": 88.5,
+      "2025": 104.8
+    },
+    "days_payable": {
+      "2024": 39.2,
+      "2025": 31.2
+    },
+    "days_receivable": {
+      "2024": 33.5,
+      "2025": 30.8
+    },
+    "debt_carrying": {
+      "2024": 930800000.0,
+      "2025": 919200000.0
+    },
+    "debt_to_ebitda": {
+      "2024": 4.3153,
+      "2025": 3.8078
+    },
+    "ebit_before_impairment_to_interest": {
+      "2023": 2.7493,
+      "2024": 1.9449,
+      "2025": 2.5386
+    },
+    "ebit_to_interest": {
+      "2023": 2.7493,
+      "2024": 1.9449,
+      "2025": 2.5386
+    },
+    "ebitda": {
+      "2023": 252200000.0,
+      "2024": 215700000.0,
+      "2025": 241400000.0
+    },
+    "ebitda_before_impairment": {
+      "2023": 252200000.0,
+      "2024": 215700000.0,
+      "2025": 241400000.0
+    },
+    "ebitda_margin": {
+      "2023": 0.1171,
+      "2024": 0.1031,
+      "2025": 0.1285
+    },
+    "ebitda_to_interest": {
+      "2023": 3.5521,
+      "2024": 2.8307,
+      "2025": 3.652
+    },
+    "fcf_to_debt": {
+      "2024": 0.0451,
+      "2025": 0.0734
+    },
+    "fixed_charge_cover": {
+      "2024": 1.4501,
+      "2025": 2.2704
+    },
+    "free_cash_flow": {
+      "2023": 25600000.0,
+      "2024": 42000000.0,
+      "2025": 67500000.0
+    },
+    "gross_margin": {
+      "2023": 0.1971,
+      "2024": 0.202,
+      "2025": 0.2383
+    },
+    "liabilities_to_equity": {
+      "2024": 2.8654,
+      "2025": 2.2854
+    },
+    "net_debt_carrying": {
+      "2024": 886900000.0,
+      "2025": 881200000.0
+    },
+    "net_debt_to_ebitda": {
+      "2024": 4.1117,
+      "2025": 3.6504
+    },
+    "revenue_growth": {
+      "2024": -0.0288,
+      "2025": -0.1017
+    }
+  },
+  "facts": {
+    "X_capex_2023": 120500000,
+    "X_capex_2024": 77400000,
+    "X_capex_2025": 55000000,
+    "X_cash_2024": 43900000,
+    "X_cash_2025": 38000000,
+    "X_cfo_2023": 146100000,
+    "X_cfo_2024": 119400000,
+    "X_cfo_2025": 122500000,
+    "X_cost_of_sales_2023": 1729700000,
+    "X_cost_of_sales_2024": 1669500000,
+    "X_cost_of_sales_2025": 1431500000,
+    "X_current_assets_2024": 680600000,
+    "X_current_assets_2025": 668700000,
+    "X_current_liabilities_2024": 325800000,
+    "X_current_liabilities_2025": 227100000,
+    "X_debt_current_2024": 4900000,
+    "X_debt_current_2025": 4900000,
+    "X_debt_noncurrent_2024": 925900000,
+    "X_debt_noncurrent_2025": 914300000,
+    "X_dep_amort_2023": 57000000,
+    "X_dep_amort_2024": 67500000,
+    "X_dep_amort_2025": 73600000,
+    "X_dividends_paid_2023": 5000000,
+    "X_dividends_paid_2024": 5900000,
+    "X_dividends_paid_2025": 6400000,
+    "X_goodwill_2024": 317100000,
+    "X_goodwill_2025": 329400000,
+    "X_impairment_2023": 0,
+    "X_impairment_2024": 0,
+    "X_impairment_2025": 0,
+    "X_income_tax_2023": 34800000,
+    "X_income_tax_2024": 20700000,
+    "X_income_tax_2025": 25200000,
+    "X_interest_expense_2023": 71000000,
+    "X_interest_expense_2024": 76200000,
+    "X_interest_expense_2025": 66100000,
+    "X_inventory_2024": 404600000,
+    "X_inventory_2025": 411200000,
+    "X_net_income_2023": 89800000,
+    "X_net_income_2024": 48600000,
+    "X_net_income_2025": 56000000,
+    "X_operating_income_2023": 195200000,
+    "X_operating_income_2024": 148200000,
+    "X_operating_income_2025": 167800000,
+    "X_payables_2024": 179100000,
+    "X_payables_2025": 122400000,
+    "X_ppe_net_2024": 660800000,
+    "X_ppe_net_2025": 650900000,
+    "X_pretax_income_2023": 124600000,
+    "X_pretax_income_2024": 69300000,
+    "X_pretax_income_2025": 81200000,
+    "X_receivables_2024": 191800000,
+    "X_receivables_2025": 158700000,
+    "X_revenue_2023": 2154200000,
+    "X_revenue_2024": 2092100000,
+    "X_revenue_2025": 1879300000,
+    "X_sga_2023": 174100000,
+    "X_sga_2024": 179300000,
+    "X_sga_2025": 154900000,
+    "X_total_assets_2024": 1890200000,
+    "X_total_assets_2025": 1886800000,
+    "X_total_equity_2024": 489000000,
+    "X_total_equity_2025": 574300000,
+    "X_total_liabilities_2024": 1401200000,
+    "X_total_liabilities_2025": 1312500000
+  },
+  "skipped": [
+    [
+      "revenue_growth",
+      2023,
+      "X_revenue_2022"
+    ],
+    [
+      "debt_carrying",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "net_debt_carrying",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "debt_to_ebitda",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "net_debt_to_ebitda",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "fcf_to_debt",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "fixed_charge_cover",
+      2023,
+      "X_debt_current_2023"
+    ],
+    [
+      "current_ratio",
+      2023,
+      "X_current_assets_2023"
+    ],
+    [
+      "days_receivable",
+      2023,
+      "X_receivables_2023"
+    ],
+    [
+      "days_inventory",
+      2023,
+      "X_inventory_2023"
+    ],
+    [
+      "days_payable",
+      2023,
+      "X_payables_2023"
+    ],
+    [
+      "liabilities_to_equity",
+      2023,
+      "X_total_liabilities_2023"
+    ]
+  ]
+}

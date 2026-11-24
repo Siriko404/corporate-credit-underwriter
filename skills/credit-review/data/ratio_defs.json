@@ -1,0 +1,122 @@
+{
+  "ebitda": {
+    "formula": "X_operating_income_{y} + X_dep_amort_{y}",
+    "needs_prior": false,
+    "unit": "usd",
+    "label": "EBITDA (operating income plus depreciation and amortization; ours, unadjusted)"
+  },
+  "ebitda_before_impairment": {
+    "formula": "X_operating_income_{y} + X_dep_amort_{y} + X_impairment_{y}",
+    "needs_prior": false,
+    "unit": "usd",
+    "label": "EBITDA before impairment and similar non-cash charges (ours)"
+  },
+  "gross_margin": {
+    "formula": "(X_revenue_{y} - X_cost_of_sales_{y}) / X_revenue_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Gross margin (revenue less cost of sales, divided by revenue)"
+  },
+  "ebitda_margin": {
+    "formula": "(X_operating_income_{y} + X_dep_amort_{y}) / X_revenue_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "EBITDA margin (EBITDA divided by revenue)"
+  },
+  "revenue_growth": {
+    "formula": "(X_revenue_{y} - X_revenue_{p}) / X_revenue_{p}",
+    "needs_prior": true,
+    "unit": "ratio",
+    "label": "Revenue growth (year-over-year change in revenue)"
+  },
+  "debt_carrying": {
+    "formula": "X_debt_current_{y} + X_debt_noncurrent_{y}",
+    "needs_prior": false,
+    "unit": "usd",
+    "label": "Debt carrying amount (current plus noncurrent debt)"
+  },
+  "net_debt_carrying": {
+    "formula": "X_debt_current_{y} + X_debt_noncurrent_{y} - X_cash_{y}",
+    "needs_prior": false,
+    "unit": "usd",
+    "label": "Net debt carrying amount (debt less cash)"
+  },
+  "debt_to_ebitda": {
+    "formula": "(X_debt_current_{y} + X_debt_noncurrent_{y}) / (X_operating_income_{y} + X_dep_amort_{y})",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Debt to EBITDA"
+  },
+  "net_debt_to_ebitda": {
+    "formula": "(X_debt_current_{y} + X_debt_noncurrent_{y} - X_cash_{y}) / (X_operating_income_{y} + X_dep_amort_{y})",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Net debt to EBITDA"
+  },
+  "ebitda_to_interest": {
+    "formula": "(X_operating_income_{y} + X_dep_amort_{y}) / X_interest_expense_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "EBITDA to interest expense"
+  },
+  "ebit_to_interest": {
+    "formula": "X_operating_income_{y} / X_interest_expense_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "EBIT to interest expense (operating income divided by interest)"
+  },
+  "ebit_before_impairment_to_interest": {
+    "formula": "(X_operating_income_{y} + X_impairment_{y}) / X_interest_expense_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "EBIT before impairment to interest (ours)"
+  },
+  "free_cash_flow": {
+    "formula": "X_cfo_{y} - X_capex_{y}",
+    "needs_prior": false,
+    "unit": "usd",
+    "label": "Free cash flow (operating cash flow less capital expenditures)"
+  },
+  "fcf_to_debt": {
+    "formula": "(X_cfo_{y} - X_capex_{y}) / (X_debt_current_{y} + X_debt_noncurrent_{y})",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Free cash flow to debt"
+  },
+  "fixed_charge_cover": {
+    "formula": "(X_operating_income_{y} + X_dep_amort_{y} - X_capex_{y} - X_income_tax_{y}) / (X_interest_expense_{y} + X_debt_current_{y})",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Fixed charge coverage, simplified ((EBITDA less capex and book tax) divided by interest plus current debt)"
+  },
+  "current_ratio": {
+    "formula": "X_current_assets_{y} / X_current_liabilities_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Current ratio (current assets divided by current liabilities)"
+  },
+  "days_receivable": {
+    "formula": "X_receivables_{y} * 365 / X_revenue_{y}",
+    "needs_prior": false,
+    "unit": "days",
+    "label": "Days receivable (receivables times 365 divided by revenue)"
+  },
+  "days_inventory": {
+    "formula": "X_inventory_{y} * 365 / X_cost_of_sales_{y}",
+    "needs_prior": false,
+    "unit": "days",
+    "label": "Days inventory (inventory times 365 divided by cost of sales)"
+  },
+  "days_payable": {
+    "formula": "X_payables_{y} * 365 / X_cost_of_sales_{y}",
+    "needs_prior": false,
+    "unit": "days",
+    "label": "Days payable (payables times 365 divided by cost of sales)"
+  },
+  "liabilities_to_equity": {
+    "formula": "X_total_liabilities_{y} / X_total_equity_{y}",
+    "needs_prior": false,
+    "unit": "ratio",
+    "label": "Liabilities to equity"
+  }
+}
