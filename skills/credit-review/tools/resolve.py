@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from common import norm_space
+
+
+class Stop(Exception):
+    pass
+
+
+_PINNED = re.compile(r"^([^=\s]+)=(\d+)$")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+_FILING_KEYS = ("accessionNumber", "form", "filingDate", "reportDate", "primaryDocument")
+
+
+def _entries(tickers: dict) -> list[dict]:
+    out = []
+    for row in tickers.get("data", []):
+        cik, ticker, name, exchange = (list(row) + ["", "", "", ""])[:4]
+        out.append({
+            "cik": int(cik),
+            "ticker": norm_space(ticker or "").upper(),
+            "name": norm_space(name or ""),
+            "exchange": norm_space(exchange or ""),
+        })
+    return out
+
+
+def _norm_name(s: str) -> str:
+    return _NON_ALNUM.sub(" ", norm_space(s).lower()).strip()
+
+
+def _norm_ticker(s: str) -> str:
+    return norm_space(s).upper().replace("-", ".")
+
+
+def match(query: str, tickers: dict) -> list[dict]:
+    entries = _entries(tickers)
+    q = norm_space(query)
+    pinned = _PINNED.fullmatch(q)
+    if pinned:
+        label, cik = _norm_ticker(pinned.group(1)), int(pinned.group(2))
+        by_cik = [entry for entry in entries if entry["cik"] == cik]
+        if by_cik:
+            return [{**by_cik[0], "ticker": label}]
+        return [{"cik": cik, "ticker": label, "name": "", "exchange": ""}]
+    if q.isdigit():
+        return [entry for entry in entries if entry["cik"] == int(q)]
+    ticker = _norm_ticker(q)
+    hit = [entry for entry in entries if _norm_ticker(entry["ticker"]) == ticker]
+    if hit:
+        return hit
+    name = _norm_name(q)
+    hit = [entry for entry in entries if _norm_name(entry["name"]) == name]
+    if hit:
+        return hit
+    if not name:
+        return []
+    word = re.compile(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])")
+    return [entry for entry in entries if word.search(_norm_name(entry["name"]))]
+
+
+def pick(query: str, tickers: dict) -> dict:
+    q = norm_space(query)
+    matches = match(q, tickers)
+    if not matches:
+        raise Stop(f"No SEC filer matches {q}.")
+    if len(matches) > 1:
+        raise Stop("\n".join(
+            f"  {entry['ticker']}  CIK {entry['cik']}  {entry['name']} ({entry['exchange']})"
+            for entry in matches
+        ))
+    return matches[0]
+
+
+def firm_line(query: str, entry: dict) -> str:
+    return f"firm: {norm_space(query)} = {entry['name']}, CIK {entry['cik']}"
+
+
+def _filings(submissions: dict, as_of: date, form: str) -> list[dict]:
+    recent = submissions.get("filings", {}).get("recent", {})
+    columns = [recent.get(key, []) for key in _FILING_KEYS]
+    cutoff = as_of.isoformat()
+    rows = []
+    for accn, kind, filed, report, primary in zip(*columns):
+        if kind == form and filed <= cutoff:
+            rows.append({
+                "accn": accn,
+                "filed": filed,
+                "fy_end": report,
+                "primary_doc": primary,
+            })
+    rows.sort(key=lambda row: (row["filed"], row["accn"]), reverse=True)
+    return rows
+
+
+def annual_filings(submissions: dict, as_of: date) -> list[dict]:
+    return _filings(submissions, as_of, "10-K")
+
+
+def amendments(submissions: dict, as_of: date) -> list[dict]:
+    return _filings(submissions, as_of, "10-K/A")
+
+
+def latest_10k(submissions: dict, as_of: date) -> dict:
+    rows = annual_filings(submissions, as_of)
+    if not rows:
+        raise Stop("No 10-K found; only US 10-K filers are supported")
+    return rows[0]
+
+
+def scope(submissions: dict, revenue_units: set[str]) -> None:
+    raw = submissions.get("sic")
+    if raw is None or not str(raw).strip():
+        raise Stop("Out of scope: SIC not stated")
+    try:
+        sic = int(str(raw).strip())
+    except ValueError:
+        raise Stop(f"Out of scope: invalid SIC {raw}") from None
+    if 4900 <= sic <= 4999 or 6000 <= sic <= 6999:
+        raise Stop(f"Out of scope: SIC {sic}")
+    if "USD" not in revenue_units:
+        raise Stop("Out of scope: revenue not reported in USD")
