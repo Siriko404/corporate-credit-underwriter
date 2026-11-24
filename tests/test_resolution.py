@@ -41,8 +41,31 @@ class ResolutionTest(unittest.TestCase):
         self.assertEqual(entry["cik"], 1000001)
         self.assertEqual(
             resolve.firm_line("SJ", entry),
-            f"firm: SJ = {entry['name']}, CIK {entry['cik']}",
+            "firm: SJ = Sylvan Junction Corp., CIK 1000001",
         )
+
+    def test_sec_raw_row_shape(self):
+        tickers = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [[1000009, "Raw Shape Corp.", "RSH", "NYSE"]],
+        }
+        self.assertEqual(resolve.pick("RSH", tickers), {
+            "cik": 1000009,
+            "ticker": "RSH",
+            "name": "Raw Shape Corp.",
+            "exchange": "NYSE",
+        })
+
+    def test_punctuation_name(self):
+        tickers = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [
+                [1000010, "MCDONALDS CORP", "MCD", "NYSE"],
+                [1000011, "OREILLY AUTOMOTIVE INC", "ORLY", "NASDAQ"],
+            ],
+        }
+        self.assertEqual(resolve.pick("McDonald's Corporation", tickers)["ticker"], "MCD")
+        self.assertEqual(resolve.pick("O'Reilly Automotive", tickers)["ticker"], "ORLY")
 
     def test_resolve_punctuation(self):
         tickers = _tickers()

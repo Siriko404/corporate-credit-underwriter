@@ -12,24 +12,34 @@ class Stop(Exception):
 
 _PINNED = re.compile(r"^([^=\s]+)=(\d+)$")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
+_SEC_FIELDS = ("cik", "name", "ticker", "exchange")
+_SUFFIX = re.compile(r"\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|llc|lp|sa|nv|ag|se|the|group|holdings?|de|del)\b")
 _FILING_KEYS = ("accessionNumber", "form", "filingDate", "reportDate", "primaryDocument")
 
 
 def _entries(tickers: dict) -> list[dict]:
-    out = []
-    for row in tickers.get("data", []):
-        cik, ticker, name, exchange = (list(row) + ["", "", "", ""])[:4]
-        out.append({
-            "cik": int(cik),
-            "ticker": norm_space(ticker or "").upper(),
-            "name": norm_space(name or ""),
-            "exchange": norm_space(exchange or ""),
-        })
-    return out
+    fields = [str(field).strip().lower() for field in tickers.get("fields", _SEC_FIELDS)]
+    index = {field: fields.index(field) for field in _SEC_FIELDS if field in fields}
+
+    def value(row: list, field: str):
+        at = index.get(field)
+        return row[at] if at is not None and at < len(row) else ""
+
+    return [{
+        "cik": int(value(row, "cik")),
+        "ticker": norm_space(value(row, "ticker")).upper(),
+        "name": norm_space(value(row, "name")),
+        "exchange": norm_space(value(row, "exchange")),
+    } for row in tickers.get("data", [])]
 
 
 def _norm_name(s: str) -> str:
-    return _NON_ALNUM.sub(" ", norm_space(s).lower()).strip()
+    text = norm_space(s).lower().replace("'", "").replace("\u2019", "")
+    return _NON_ALNUM.sub(" ", text).strip()
+
+
+def _bare_name(s: str) -> str:
+    return " ".join(_SUFFIX.sub(" ", _norm_name(s)).split())
 
 
 def _norm_ticker(s: str) -> str:
@@ -56,6 +66,11 @@ def match(query: str, tickers: dict) -> list[dict]:
     hit = [entry for entry in entries if _norm_name(entry["name"]) == name]
     if hit:
         return hit
+    bare = _bare_name(q)
+    if bare:
+        hit = [entry for entry in entries if _bare_name(entry["name"]) == bare]
+        if hit:
+            return hit
     if not name:
         return []
     word = re.compile(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])")

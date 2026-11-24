@@ -1,11 +1,12 @@
 {
+  "fields": ["cik", "name", "ticker", "exchange"],
   "data": [
-    [1000001, "SJ", "Sylvan Junction Corp.", "NYSE"],
-    [1000002, "T", "AT&T Inc.", "NYSE"],
-    [1000003, "BRK.B", "Bridle Rock Holdings", "NYSE"],
-    [1000004, "LBC", "Liberty Bell Manufacturing", "NYSE"],
-    [1000005, "LCS", "Liberty Cove Systems", "NASDAQ"],
-    [1000006, "LFG", "Liberty Fields Group", "NASDAQ"],
-    [1000007, "ACME", "Acme Widgets Co.", "NYSE"]
+    [1000001, "Sylvan Junction Corp.", "SJ", "NYSE"],
+    [1000002, "AT&T Inc.", "T", "NYSE"],
+    [1000003, "Bridle Rock Holdings", "BRK.B", "NYSE"],
+    [1000004, "Liberty Bell Manufacturing", "LBC", "NYSE"],
+    [1000005, "Liberty Cove Systems", "LCS", "NASDAQ"],
+    [1000006, "Liberty Fields Group", "LFG", "NASDAQ"],
+    [1000007, "Acme Widgets Co.", "ACME", "NYSE"]
   ]
 }
