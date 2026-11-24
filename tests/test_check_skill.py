@@ -21,47 +21,90 @@ ACCN = "0000000001-26-000001"
 
 def make_row(kind, **overrides):
     base = {
-        "covenant": {"kind": "covenant", "passage_id": "P1", "quote": "shall not exceed 4.75",
-                     "type": "maximum", "unit": "x", "value": 4.75},
-        "facility": {"kind": "facility", "passage_id": "P1", "quote": "revolving facility of $800.0 million",
-                     "unit": "usd", "scale": 1000000, "value": 800000000},
-        "rating": {"kind": "rating", "passage_id": "P1", "quote": "S&P rated the company BB+",
-                   "agency": "S&P", "grade": "BB+"},
-        "event": {"kind": "event", "passage_id": "P1", "quote": "substantial doubt about going concern",
-                  "event": "going_concern"},
-        "risk": {"kind": "risk", "passage_id": "P1", "quote": "Risk: raw material prices",
-                 "label": "raw material prices"},
-        "compliance": {"kind": "compliance", "passage_id": "P1", "quote": "the company was in compliance",
-                       "status": "compliant"},
-        "spread": {"kind": "spread", "passage_id": "P1", "quote": "Net sales $ 1,879.3",
-                   "unit": "usd", "value": 1879.3},
-        "ratio": {"kind": "ratio", "passage_id": "P1", "quote": "gross margin was 30.0",
-                  "unit": "pct", "value": 30.0},
-        "fact": {"kind": "fact", "passage_id": "P1", "quote": "Assets 1886800000",
-                 "unit": "usd", "value": 1886800000},
-        "note": {"kind": "note", "passage_id": "P1", "quote": "See note 12 to the financial statements",
-                 "text": "See note 12 to the financial statements"},
+        "covenant": {
+            "kind": "covenant", "passage_id": "P1",
+            "quote": "The total net leverage ratio shall not exceed 4.75x; the reported ratio was 3.30.",
+            "name": "total net leverage ratio", "type": "maximum", "basis": "earnings",
+            "level": 4.75, "reported": 3.30, "unit": "ratio", "period_end": "2025-12-31",
+            "facility": "Credit Facility", "springing": False, "trigger": None,
+            "trigger_met": "unknown", "not_reported_reason": None, "filing": "latest",
+        },
+        "facility": {
+            "kind": "facility", "passage_id": "P1",
+            "quote": "Revolving facility: commitment $800.0 million, drawn $448.0 million, SOFR + 1.75%, "
+                     "letters of credit $20.0 million, availability $311.9 million.",
+            "name": "revolving facility", "commitment": 800.0, "drawn": 448.0,
+            "rate_text": "SOFR + 1.75%", "maturity_date": "2030-06-30",
+            "letters_of_credit": 20.0, "availability": 311.9, "unit": "millions",
+        },
+        "maturity": {
+            "kind": "maturity", "passage_id": "P1", "quote": "In 2027, $150.0 million matures.",
+            "year": 2027, "amount": 150.0, "unit": "millions",
+        },
+        "debt_total": {
+            "kind": "debt_total", "passage_id": "P1",
+            "quote": "Total debt $900.0 million, current portion $50.0 million, issuance costs $10.0 million, "
+                     "discount $2.0 million.",
+            "total_debt": 900.0, "current_portion": 50.0, "issuance_costs": 10.0,
+            "discount": 2.0, "unit": "millions",
+        },
+        "rating": {
+            "kind": "rating", "passage_id": "P1", "quote": "S&P rated the company BB+.",
+            "agency": "S&P", "grade": "BB+", "what_is_rated": "long-term debt", "date": "2026-01-15",
+        },
+        "compliance": {
+            "kind": "compliance", "passage_id": "P1",
+            "quote": "The company was in compliance with all covenants.",
+            "statement": "The company was in compliance with all covenants.",
+        },
+        "event": {
+            "kind": "event", "passage_id": "P1", "quote": "There is substantial doubt about going concern.",
+            "event_type": "going_concern",
+        },
+        "amendment": {
+            "kind": "amendment", "passage_id": "P1",
+            "quote": "On 2026-02-01 the facility was amended to extend maturity.",
+            "date": "2026-02-01", "change": "extended maturity",
+        },
+        "risk": {
+            "kind": "risk", "passage_id": "P1", "quote": "Risk: raw material prices may rise.",
+            "text": "raw material prices may rise",
+        },
+        "adjusted_ebitda": {
+            "kind": "adjusted_ebitda", "passage_id": "P1",
+            "quote": "Adjusted EBITDA was $241.4 million for 2025.",
+            "value": 241.4, "period_end": "2025-12-31", "unit": "millions",
+        },
     }
     row = dict(base[kind])
     row.update(overrides)
     return row
 
 
-ALL_KINDS = ["covenant", "facility", "rating", "event", "risk", "compliance",
-             "spread", "ratio", "fact", "note"]
+ALL_KINDS = ["covenant", "facility", "maturity", "debt_total", "rating", "compliance",
+             "event", "amendment", "risk", "adjusted_ebitda"]
 
 PASSAGE_TEXTS = [
-    "The leverage covenant shall not exceed 4.75.",
-    "The reported ratio was 3.20 at year end.",
-    "The revolving facility of $800.0 million matures in 2030.",
+    "The total net leverage ratio shall not exceed 4.75x; the reported ratio was 3.30.",
+    "Revolving facility: commitment $800.0 million, drawn $448.0 million, SOFR + 1.75%, "
+    "letters of credit $20.0 million, availability $311.9 million.",
+    "In 2027, $150.0 million matures.",
+    "Total debt $900.0 million, current portion $50.0 million, issuance costs $10.0 million, "
+    "discount $2.0 million.",
     "S&P rated the company BB+.",
+    "The company was in compliance with all covenants.",
     "There is substantial doubt about going concern.",
+    "On 2026-02-01 the facility was amended to extend maturity.",
     "Risk: raw material prices may rise.",
-    "As of year end the company was in compliance with all covenants.",
-    "Net sales $ 1,879.3 for the year.",
-    "The gross margin was 30.0 percent.",
-    "Assets 1886800000 at year end.",
-    "See note 12 to the financial statements.",
+    "Adjusted EBITDA was $241.4 million for 2025.",
+    "A maximum covenant shall not be more than 4.75x.",
+    "A minimum covenant shall not be less than 4.75x.",
+    "The maximum ratio shall not exceed 4.75x.",
+    "The reported ratio was 3.30 at year end.",
+    "The reported ratio was 9.99 at year end.",
+    "Adjusted EBITDA change was (12.3) in the ratio.",
+    "The ratio was 4.75 to 1.00.",
+    "Net sales $ 1,879.3 million.",
 ]
 
 
@@ -82,9 +125,12 @@ class CheckTest(unittest.TestCase):
         common.write_json(self.run / "passages.json", {"passages": passages})
         common.write_manifest(self.run, {}, ACCN)
 
-    def base_passages(self):
-        return [{"id": "P1", "text": " ".join(PASSAGE_TEXTS), "kind": "text",
-                 "filed": "2026-03-01", "period_end": "2025-12-31", "prior": False}]
+    def base_passages(self, filing="latest"):
+        return [{
+            "id": "P1", "text": " ".join(PASSAGE_TEXTS), "filing": filing, "form": "10-K",
+            "accn": ACCN, "filed": "2026-03-01", "line_start": 1, "line_end": 999,
+            "category": "financial",
+        }]
 
     def write_rows(self, rows, crlf=False):
         text = json.dumps({"rows": rows})
@@ -113,46 +159,83 @@ class CheckTest(unittest.TestCase):
     def test_altered_quote(self):
         self.set_passages(self.base_passages())
         self.write_rows([make_row("covenant", quote="shall not exceed 9.99")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 0)
         self.assertTrue(data["set_aside"][0]["reason"])
 
     def test_swapped_number(self):
         self.set_passages(self.base_passages())
-        self.write_rows([make_row("covenant", value=5.0)])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.write_rows([make_row("covenant", level=5.0)])
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 0)
         self.assertTrue(data["set_aside"][0]["reason"])
+
+    def test_swapped_numeric_fields(self):
+        self.set_passages(self.base_passages())
+        rows = [
+            make_row("facility", commitment=801.0),
+            make_row("maturity", amount=151.0),
+            make_row("debt_total", current_portion=51.0),
+            make_row("adjusted_ebitda", value=242.4),
+        ]
+        self.write_rows(rows)
+        self.assertEqual(self.run_check()[0], 0)
+        data = self.checked()
+        self.assertEqual(data["kept"], [])
+        self.assertEqual(len(data["set_aside"]), 4)
 
     def test_flipped_max_min(self):
         self.set_passages(self.base_passages())
         self.write_rows([make_row("covenant", type="minimum")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 0)
         self.assertTrue(data["set_aside"][0]["reason"])
+
+    def test_not_more_than_min(self):
+        self.set_passages(self.base_passages())
+        row = make_row("covenant", quote="A maximum covenant shall not be more than 4.75x.",
+                       type="minimum", reported=None)
+        self.write_rows([row])
+        self.assertEqual(self.run_check()[0], 0)
+        data = self.checked()
+        self.assertEqual(data["kept"], [])
+        self.assertEqual(data["set_aside"][0]["reason"], "covenant type not stated in quote")
+
+    def test_not_less_than_max(self):
+        self.set_passages(self.base_passages())
+        row = make_row("covenant", quote="A minimum covenant shall not be less than 4.75x.",
+                       type="maximum", reported=None)
+        self.write_rows([row])
+        self.assertEqual(self.run_check()[0], 0)
+        data = self.checked()
+        self.assertEqual(data["kept"], [])
+        self.assertEqual(data["set_aside"][0]["reason"], "covenant type not stated in quote")
 
     def test_missing_unit(self):
         self.set_passages(self.base_passages())
-        row = make_row("covenant")
-        del row["unit"]
-        self.write_rows([row])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
-        data = self.checked()
-        self.assertEqual(len(data["kept"]), 0)
-        self.assertTrue(data["set_aside"][0]["reason"])
+        for kind in ("covenant", "facility", "maturity", "debt_total", "adjusted_ebitda"):
+            row = make_row(kind)
+            del row["unit"]
+            self.write_rows([row])
+            (self.run / "checked.json").unlink(missing_ok=True)
+            self.assertEqual(self.run_check()[0], 0)
+            self.assertEqual(self.checked()["kept"], [], kind)
+
+    def test_invalid_unit(self):
+        self.set_passages(self.base_passages())
+        self.assertIsNotNone(rows_schema.validate(make_row("covenant", unit="x")))
+        self.assertIsNotNone(rows_schema.validate(make_row("facility", unit="ratio")))
+        self.write_rows([make_row("covenant", unit="x")])
+        self.assertEqual(self.run_check()[0], 0)
+        self.assertEqual(self.checked()["kept"], [])
 
     def test_invalid_grade(self):
         self.set_passages(self.base_passages())
-        self.write_rows([make_row("rating", quote="S&P rated the company BB+-", grade="BB+-")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.write_rows([make_row("rating", grade="BB+-")])
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 0)
         self.assertTrue(data["set_aside"][0]["reason"])
@@ -161,8 +244,7 @@ class CheckTest(unittest.TestCase):
     def test_null_not_empty(self):
         self.set_passages(self.base_passages())
         self.write_rows([make_row("covenant", quote="")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 0)
         self.assertTrue(data["set_aside"][0]["reason"])
@@ -171,10 +253,9 @@ class CheckTest(unittest.TestCase):
         passages = self.base_passages()
         passages[0]["text"] += " " + " ".join(f"Risk: factor {k}." for k in range(1, 8))
         self.set_passages(passages)
-        self.write_rows([make_row("risk", quote=f"Risk: factor {k}", label=f"factor {k}")
+        self.write_rows([make_row("risk", quote=f"Risk: factor {k}", text=f"factor {k}")
                          for k in range(1, 8)])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual(len(data["kept"]), 6)
         self.assertEqual(len(data["set_aside"]), 1)
@@ -184,11 +265,11 @@ class CheckTest(unittest.TestCase):
         text = ("The leverage covenant shall not exceed 4.75. "
                 "S&P rated the company BB+. "
                 "There is substantial doubt about going concern.")
-        self.set_passages([{"id": "P1", "text": text, "kind": "text",
-                            "filed": "2026-03-01", "prior": False}])
+        self.set_passages([{"id": "P1", "text": text, "filing": "latest", "form": "10-K",
+                            "accn": ACCN, "filed": "2026-03-01", "line_start": 1,
+                            "line_end": 9, "category": "risk"}])
         self.write_rows([])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertTrue(data["uncovered_covenants"])
         self.assertTrue(data["uncovered_ratings"])
@@ -207,8 +288,7 @@ class CheckTest(unittest.TestCase):
 
     def test_missing_rows(self):
         self.set_passages(self.base_passages())
-        code, _ = self.run_check()
-        self.assertEqual(code, 1)
+        self.assertEqual(self.run_check()[0], 1)
         lines = (self.run / "FAILED.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "step: check")
 
@@ -218,48 +298,42 @@ class CheckTest(unittest.TestCase):
         (self.run / "passages.json").write_text(
             (self.run / "passages.json").read_text(encoding="utf-8") + " ", encoding="utf-8"
         )
-        code, _ = self.run_check()
-        self.assertEqual(code, 1)
+        self.assertEqual(self.run_check()[0], 1)
         lines = (self.run / "FAILED.md").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[1], "reason: input changed after FETCH")
 
     def test_second_quote(self):
         self.set_passages(self.base_passages())
-        row = make_row("covenant", reported_quote="The reported ratio was 3.20",
-                       reported_value=3.20)
+        row = make_row("covenant", quote="The maximum ratio shall not exceed 4.75x.",
+                       reported_quote="The reported ratio was 3.30 at year end.",
+                       reported_passage_id="P1", reported=3.30)
         self.write_rows([row])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         self.assertEqual(len(self.checked()["kept"]), 1)
-        row2 = make_row("covenant", reported_quote="The reported ratio was 9.99",
-                        reported_value=3.20)
+        row2 = dict(row, reported_quote="The reported ratio was 9.99 at year end.", reported=3.30)
         self.write_rows([row2])
         (self.run / "checked.json").unlink()
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
-        self.assertEqual(len(data["kept"]), 0)
+        self.assertEqual(data["kept"], [])
         self.assertTrue(data["set_aside"][0]["reason"])
 
     def test_prior_going_concern_rejected(self):
         passages = self.base_passages()
-        passages.append({"id": "P9", "text": "A prior year going concern warning.",
-                         "kind": "text", "filed": "2025-03-01", "prior": True})
+        passages.append({**passages[0], "id": "P9", "filing": "prior",
+                         "text": "A prior year going concern warning."})
         self.set_passages(passages)
         self.write_rows([make_row("event", passage_id="P9",
-                                  quote="prior year going concern warning",
-                                  event="going_concern")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+                                  quote="prior year going concern warning")])
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
-        self.assertEqual(len(data["kept"]), 0)
+        self.assertEqual(data["kept"], [])
         self.assertEqual(data["set_aside"][0]["reason"], PRIOR_REASON)
 
     def test_planted_covenant_set_aside(self):
         self.set_passages(self.base_passages())
         self.write_rows([make_row("covenant", quote="a covenant never seen in any filing")])
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         data = self.checked()
         self.assertEqual([r for r in data["kept"] if r["kind"] == "covenant"], [])
         self.assertEqual(len(data["set_aside"]), 1)
@@ -268,17 +342,16 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(list(map(str, common.numbers_in("(12.3)"))), ["-12.3"])
         self.assertEqual(list(map(str, common.numbers_in("4.75 to 1.00"))), ["4.75"])
         self.assertEqual(list(map(str, common.numbers_in("1,879.3"))), ["1879.3"])
-        passages = self.base_passages()
-        passages[0]["text"] += " change (12.3) in the ratio. The ratio is 4.75 to 1.00."
-        self.set_passages(passages)
+        self.set_passages(self.base_passages())
         rows = [
-            make_row("ratio", quote="change (12.3) in the ratio", value=-12.3),
-            make_row("ratio", quote="The ratio is 4.75 to 1.00", value=4.75),
-            make_row("spread", quote="Net sales $ 1,879.3", value=1879.3),
+            make_row("adjusted_ebitda", quote="Adjusted EBITDA change was (12.3) in the ratio.",
+                     value=-12.3),
+            make_row("adjusted_ebitda", quote="The ratio was 4.75 to 1.00.", value=4.75),
+            make_row("facility", quote="Net sales $ 1,879.3 million.", commitment=1879.3,
+                     drawn=None, letters_of_credit=None, availability=None),
         ]
         self.write_rows(rows)
-        code, _ = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_check()[0], 0)
         self.assertEqual(len(self.checked()["kept"]), 3)
 
     def test_crlf_rows(self):

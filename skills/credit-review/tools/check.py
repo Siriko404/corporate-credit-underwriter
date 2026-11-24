@@ -11,7 +11,7 @@ import json
 import re
 import sys
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 import common
@@ -24,14 +24,31 @@ RISK_CAP = "exceeds 6-risk cap"
 MAX_ROUNDS = 2
 _PRIOR_KINDS = frozenset({"covenant", "compliance"})
 
-_NUMERIC_FIELDS = ("value", "printed", "level", "amount", "reported_value", "rate")
-_MAX_WORDS = re.compile(r"not exceed|not be more than|no more than|maximum|at most|less than|up to", re.I)
-_MIN_WORDS = re.compile(r"not be less than|no less than|minimum|at least|greater than|more than", re.I)
+_NUMERIC_FIELDS = {
+    "covenant": ("level", "reported"),
+    "facility": ("commitment", "drawn", "letters_of_credit", "availability"),
+    "maturity": ("year", "amount"),
+    "debt_total": ("total_debt", "current_portion", "issuance_costs", "discount"),
+    "adjusted_ebitda": ("value",),
+}
+_MAX_PHRASES = (
+    "not exceed", "not permitted to exceed", "maximum", "at most", "no greater than",
+    "less than or equal", "shall not be greater than",
+)
+_MIN_PHRASES = (
+    "not less than", "not permitted to be less than", "minimum", "at least", "no less than",
+    "greater than or equal", "shall not be less than",
+)
+_INJECTION = re.compile(
+    r"ignore (?:all |the )?(?:previous|prior) instructions|"
+    r"disregard (?:all |the )?(?:previous|prior) instructions|"
+    r"system prompt|new instructions:|you are now an?\s", re.I,
+)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _UNCOVERED = {
     "uncovered_covenants": re.compile(r"\bcovenant\b|shall not exceed|not be less than|not permitted to exceed", re.I),
     "uncovered_ratings": re.compile(r"\brated\b|\brating\b|S&P|Moody'?s|Fitch", re.I),
-    "uncovered_events": re.compile(r"going concern|substantial doubt", re.I),
+    "uncovered_events": re.compile(r"going concern|substantial doubt|event of default|payment default|\bwaiver\b|\bbreach\b", re.I),
 }
 
 
@@ -55,32 +72,31 @@ def _text(passage: dict) -> str:
 
 
 def _is_prior(passage: dict) -> bool:
-    return bool(passage.get("prior") or passage.get("is_prior"))
-
-
-def _decimal(value) -> Decimal | None:
-    try:
-        number = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError):
-        return None
-    return number if number.is_finite() else None
+    """T05 passages carry `filing: latest|prior` (F6 ruling)."""
+    return passage.get("filing") == "prior"
 
 
 def _expected_numbers(row: dict) -> list[Decimal]:
-    """Numbers the row claims, expressed the way the filing prints them (value / scale)."""
-    printed = row.get("printed")
-    if isinstance(printed, str) and printed.strip():
-        return common.numbers_in(printed)
-    factor = _decimal(row.get("scale", 1)) or Decimal(1)
-    if factor == 0:
-        factor = Decimal(1)
+    """Every JSON number of the row's s.4.3 numeric fields, exactly as printed (no scaling)."""
     out = []
-    for field in _NUMERIC_FIELDS:
-        value = _decimal(row.get(field))
+    for field in _NUMERIC_FIELDS.get(row["kind"], ()):
+        value = row.get(field)
         if value is None:
             continue
-        out.extend(common.numbers_in(str(value / factor)))
+        out.extend(common.numbers_in(str(value)))
     return out
+
+
+def _direction(quote: str) -> str | None:
+    """Covenant direction from whole s.4.3 phrases; a phrase of the other direction vetoes it."""
+    low = quote.lower()
+    maximum = any(phrase in low for phrase in _MAX_PHRASES)
+    minimum = any(phrase in low for phrase in _MIN_PHRASES)
+    if maximum and not minimum:
+        return "maximum"
+    if minimum and not maximum:
+        return "minimum"
+    return None
 
 
 def _quoted_numbers(row: dict, passages: list[dict]) -> tuple[list[Decimal], str | None]:
@@ -90,6 +106,8 @@ def _quoted_numbers(row: dict, passages: list[dict]) -> tuple[list[Decimal], str
     quote = common.norm_space(row.get("quote") or "")
     if not quote or quote not in _text(primary):
         return [], "quote not in passage"
+    if _INJECTION.search(quote):
+        return [], "injection in quote"
     allowed = common.numbers_in(quote)
     if row.get("reported_quote"):
         passage = _find_passage(passages, row.get("reported_passage_id", row.get("passage_id")))
@@ -98,6 +116,8 @@ def _quoted_numbers(row: dict, passages: list[dict]) -> tuple[list[Decimal], str
         reported = common.norm_space(row["reported_quote"])
         if not reported or reported not in _text(passage):
             return [], "reported quote not in passage"
+        if _INJECTION.search(reported):
+            return [], "injection in reported quote"
         allowed += common.numbers_in(reported)
     return allowed, None
 
@@ -118,11 +138,8 @@ def _check_row(row: dict, passages: list[dict], risk_count: int) -> str | None:
     if any(number not in allowed for number in _expected_numbers(row)):
         return "number not in quote"
     quote = common.norm_space(row["quote"])
-    if kind == "covenant":
-        if row["type"] == "maximum" and not _MAX_WORDS.search(quote):
-            return "covenant type not stated in quote"
-        if row["type"] == "minimum" and not _MIN_WORDS.search(quote):
-            return "covenant type not stated in quote"
+    if kind == "covenant" and _direction(quote) != row["type"]:
+        return "covenant type not stated in quote"
     if kind == "rating":
         grade = common.norm_space(row["grade"])
         if scale.notch(row["agency"], grade) is None and not scale.is_default(grade):
