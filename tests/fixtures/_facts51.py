@@ -19,7 +19,8 @@ def kop_facts():
             "nci": f(100, "millions"),
             "disc_ops": f(0, "millions"),
             "revenue": f(5000, "millions"),
-            "expenses": f(4600, "millions"),
+            "pretax_income": f(450, "millions"),
+            "income_tax": f(50, "millions"),
             "net_income": f(400, "millions"),
         }
     }
@@ -30,6 +31,7 @@ def nci_bridge_facts():
     facts["2025"]["total_equity"] = f(3750, "millions")
     facts["2025"]["nci"] = f(200, "millions")
     facts["2025"]["disc_ops"] = f(50, "millions")
+    facts["2025"]["net_income"] = f(450, "millions")
     return facts
 
 

@@ -96,13 +96,19 @@ def identities(facts: dict) -> list[dict]:
         out.append({"year": year, "check": "balance", "status": status,
                     "residual": residual, "text": text})
 
-        expenses = _value(data.get("expenses"))
+        pretax = _value(data.get("pretax_income"))
+        tax = _value(data.get("income_tax"))
         net_income = _value(data.get("net_income"))
-        if revenue is None or expenses is None or net_income is None:
+        if pretax is None or tax is None or net_income is None:
             continue
-        income_residual = revenue - expenses - net_income
-        status = "pass" if abs(income_residual) <= tol else "warn"
-        text = "income ties" if status == "pass" else f"income residual {_plain(income_residual)}"
+        income_residual = pretax - tax + _or_zero(disc_ops) - net_income
+        if abs(income_residual) <= tol:
+            status, text = "pass", "income ties"
+        elif disc_ops is not None:
+            status, text = "warn", f"income residual {_plain(income_residual)}"
+        else:
+            status = "unverifiable"
+            text = f"unverifiable (discontinued operations not reported; residual {_plain(income_residual)})"
         out.append({"year": year, "check": "income", "status": status,
                     "residual": income_residual, "text": text})
     return out

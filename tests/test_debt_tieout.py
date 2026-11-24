@@ -11,7 +11,7 @@ if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
 
 import checks51
-from _facts51 import f, row, base_debt_facts, base_kept
+from fixtures._facts51 import f, row, base_debt_facts, base_kept
 
 
 class DebtTieTest(unittest.TestCase):
@@ -51,22 +51,30 @@ class DebtTieTest(unittest.TestCase):
                 results = checks51.debt_tie(facts, kept)
                 self.assertEqual({c["check"] for c in results}, {"carrying", "maturity"})
                 carrying = self._by_check(results, "carrying")[0]
+                maturity = self._by_check(results, "maturity")[0]
                 self.assertEqual(carrying["status"], expected, name)
                 if expected == "variance":
                     self.assertEqual(carrying["variance"], Decimal("20000000"))
                     self.assertGreater(carrying["variance"], carrying["tol"])
+                    self.assertEqual(maturity["status"], "pass")
+                    self.assertEqual(maturity["variance"], Decimal(0))
                 else:
                     self.assertEqual(carrying["variance"], Decimal(0), name)
-                    self.assertEqual(self._by_check(results, "maturity")[0]["variance"], Decimal(0), name)
+                    self.assertEqual(maturity["status"], "pass", name)
+                    self.assertEqual(maturity["variance"], Decimal(0), name)
 
     def test_debt_plus2_no_lease(self):
         kept = base_kept()
         kept[0] = row("total_debt", 1020, "millions")
         results = checks51.debt_tie(base_debt_facts(), kept)
         carrying = self._by_check(results, "carrying")[0]
+        maturity = self._by_check(results, "maturity")[0]
         self.assertEqual(carrying["status"], "FAIL")
         self.assertEqual(carrying["variance"], Decimal("20000000"))
         self.assertGreater(carrying["variance"], carrying["tol"])
+        self.assertEqual(maturity["status"], "FAIL")
+        self.assertEqual(maturity["variance"], Decimal("-20000000"))
+        self.assertLess(maturity["variance"], -maturity["tol"])
 
 
 if __name__ == "__main__":
