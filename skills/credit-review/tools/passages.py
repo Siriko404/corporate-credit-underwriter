@@ -290,7 +290,7 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
                 result["set_aside"].append({
                     "line_start": block["line_start"],
                     "line_end": block["line_end"],
-                    "text": text[:300],
+                    "text": text,
                     "reason": "injection",
                 })
                 continue
@@ -306,11 +306,12 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
                 omitted = (block["line_start"], block["line_end"])
             if len(truncated_text) > passage_cap:
                 at = _omitted(block, min(len(truncated_text), passage_cap))
-                marker = f"[TRUNCATED: omitted lines {at[0]}-{at[1]}]"
-                room = max(0, passage_cap - len(marker))
-                truncated_text = truncated_text[:room].rstrip() + marker
                 if omitted is None:
                     omitted = at
+            if omitted is not None:
+                marker = f"[TRUNCATED: omitted lines {omitted[0]}-{omitted[1]}]"
+                room = max(0, passage_cap - len(marker))
+                truncated_text = truncated_text[:room].rstrip() + marker
             prepared.append({
                 "order": len(prepared),
                 "filing": filing,
