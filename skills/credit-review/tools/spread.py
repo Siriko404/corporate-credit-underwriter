@@ -38,8 +38,10 @@ def _qualifies(fact: dict, kind: str, end: str, accn: str | None = None) -> bool
 
 
 def _qualifying(facts: dict, tags: list[str], kind: str, end: str,
-                unit: str = UNIT, accn: str | None = None) -> dict:
+                unit: str = UNIT, accn: str | None = None,
+                kind_overrides: dict | None = None) -> dict:
     result = {}
+    overrides = kind_overrides or {}
     for tag in tags:
         entries = (
             facts.get(TAXONOMY, {})
@@ -47,12 +49,14 @@ def _qualifying(facts: dict, tags: list[str], kind: str, end: str,
             .get("units", {})
             .get(unit, [])
         )
-        result[tag] = [f for f in entries if _qualifies(f, kind, end, accn)]
+        tag_kind = overrides.get(tag, kind)
+        result[tag] = [f for f in entries if _qualifies(f, tag_kind, end, accn)]
     return result
 
 
 def _ordered(entries: list[dict]) -> list[dict]:
-    return sorted(entries, key=lambda f: (f.get("filed") or "", f.get("accn") or ""))
+    return sorted(entries, key=lambda f: (f.get("filed") or "9999-12-31",
+                                          f.get("accn") or ""))
 
 
 def _conflicts(entries: list[dict], accn: str) -> bool:
@@ -107,8 +111,10 @@ def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dic
             years = [current, _shift_year(current, 1)]
 
         tags = rule["tags"]
+        overrides = rule.get("kind_overrides", {})
         for end in years:
-            qualifying = _qualifying(companyfacts, tags, kind, end, unit)
+            qualifying = _qualifying(companyfacts, tags, kind, end, unit,
+                                     accn, overrides)
             chosen_tag, chosen_fact = None, None
             for tag in tags:
                 if qualifying[tag]:

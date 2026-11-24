@@ -82,6 +82,59 @@ class FirstFiledTest(unittest.TestCase):
         self.assertIn(1000, [a["value"] for a in row["alternates"]])
 
 
+class BridgeLineTest(unittest.TestCase):
+    def _rule(self):
+        return next(r for r in _rules() if r["line"] == "noncontrolling_interest")
+
+    def test_noncontrolling_interest_accepts_instant_tag(self):
+        rule = self._rule()
+        self.assertIn("MinorityInterest", rule["tags"])
+        companyfacts = {"us-gaap": {"MinorityInterest": {"units": {"USD": [
+            {"end": FY_END_S, "val": 42000000, "accn": ACCN, "filed": "2026-02-26"},
+        ]}}}}
+        result = spread.build(companyfacts, FY_END, ACCN, [rule])
+        row = _row(result, "noncontrolling_interest")
+        self.assertEqual(row["value"], 42000000)
+        self.assertEqual(row["tag"], "MinorityInterest")
+        self.assertIsNone(row["period_start"])
+        self.assertNotIn(["noncontrolling_interest", FY_END_S], result["no_fact"])
+
+    def test_noncontrolling_interest_prefers_flow_tag(self):
+        companyfacts = {"us-gaap": {
+            "NetIncomeLossAttributableToNoncontrollingInterest": {"units": {"USD": [
+                {"start": "2025-01-01", "end": FY_END_S, "val": 7000000,
+                 "accn": ACCN, "filed": "2026-02-26"},
+            ]}},
+            "MinorityInterest": {"units": {"USD": [
+                {"end": FY_END_S, "val": 42000000, "accn": ACCN, "filed": "2026-02-26"},
+            ]}},
+        }}
+        result = spread.build(companyfacts, FY_END, ACCN, [self._rule()])
+        row = _row(result, "noncontrolling_interest")
+        self.assertEqual(row["tag"], "NetIncomeLossAttributableToNoncontrollingInterest")
+        self.assertEqual(row["value"], 7000000)
+        self.assertIn(42000000, [a["value"] for a in row["alternates"]])
+
+
+class UndatedFactTest(unittest.TestCase):
+    def test_undated_fact_does_not_outrank_filed(self):
+        def fact(value, accn, filed=None):
+            out = {"start": "2025-01-01", "end": FY_END_S, "val": value, "accn": accn}
+            if filed is not None:
+                out["filed"] = filed
+            return out
+
+        companyfacts = {"us-gaap": {"Revenues": {"units": {"USD": [
+            fact(1000, "ACC-UNDATED"),
+            fact(900, "ACC-DATED", "2026-02-01"),
+        ]}}}}
+        rules = [{"line": "revenue", "kind": "flow", "tags": ["Revenues"]}]
+        result = spread.build(companyfacts, FY_END, "ACC-UNDATED", rules)
+        row = _row(result, "revenue")
+        self.assertEqual(row["value"], 900)
+        self.assertEqual(row["accn"], "ACC-DATED")
+
+
 class DurationTest(unittest.TestCase):
     def test_52_53_week_year(self):
         def flow(days):

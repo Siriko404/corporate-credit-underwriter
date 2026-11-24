@@ -57,7 +57,11 @@
   {
     "line": "noncontrolling_interest",
     "kind": "flow",
-    "tags": ["NetIncomeLossAttributableToNoncontrollingInterest"]
+    "tags": [
+      "NetIncomeLossAttributableToNoncontrollingInterest",
+      "MinorityInterest"
+    ],
+    "kind_overrides": {"MinorityInterest": "balance"}
   },
   {
     "line": "cfo",
