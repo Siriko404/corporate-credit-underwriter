@@ -1,0 +1,39 @@
+{
+  "categories": [
+    "AAA-AA",
+    "A",
+    "BBB",
+    "BB",
+    "B",
+    "CCC",
+    "CC-C"
+  ],
+  "defaults": [
+    "D",
+    "SD",
+    "RD"
+  ],
+  "notches": [
+    {"notch": 1, "sp_fitch": "AAA", "moody": "Aaa", "category": "AAA-AA"},
+    {"notch": 2, "sp_fitch": "AA+", "moody": "Aa1", "category": "AAA-AA"},
+    {"notch": 3, "sp_fitch": "AA", "moody": "Aa2", "category": "AAA-AA"},
+    {"notch": 4, "sp_fitch": "AA-", "moody": "Aa3", "category": "AAA-AA"},
+    {"notch": 5, "sp_fitch": "A+", "moody": "A1", "category": "A"},
+    {"notch": 6, "sp_fitch": "A", "moody": "A2", "category": "A"},
+    {"notch": 7, "sp_fitch": "A-", "moody": "A3", "category": "A"},
+    {"notch": 8, "sp_fitch": "BBB+", "moody": "Baa1", "category": "BBB"},
+    {"notch": 9, "sp_fitch": "BBB", "moody": "Baa2", "category": "BBB"},
+    {"notch": 10, "sp_fitch": "BBB-", "moody": "Baa3", "category": "BBB"},
+    {"notch": 11, "sp_fitch": "BB+", "moody": "Ba1", "category": "BB"},
+    {"notch": 12, "sp_fitch": "BB", "moody": "Ba2", "category": "BB"},
+    {"notch": 13, "sp_fitch": "BB-", "moody": "Ba3", "category": "BB"},
+    {"notch": 14, "sp_fitch": "B+", "moody": "B1", "category": "B"},
+    {"notch": 15, "sp_fitch": "B", "moody": "B2", "category": "B"},
+    {"notch": 16, "sp_fitch": "B-", "moody": "B3", "category": "B"},
+    {"notch": 17, "sp_fitch": "CCC+", "moody": "Caa1", "category": "CCC"},
+    {"notch": 18, "sp_fitch": "CCC", "moody": "Caa2", "category": "CCC"},
+    {"notch": 19, "sp_fitch": "CCC-", "moody": "Caa3", "category": "CCC"},
+    {"notch": 20, "sp_fitch": "CC", "moody": "Ca", "category": "CC-C"},
+    {"notch": 21, "sp_fitch": "C", "moody": "C", "category": "CC-C"}
+  ]
+}
