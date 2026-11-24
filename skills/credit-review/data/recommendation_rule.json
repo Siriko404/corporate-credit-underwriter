@@ -1,0 +1,44 @@
+{
+  "cutoffs": {
+    "watch": 0.10,
+    "conditions": 0.20
+  },
+  "relief_headroom": 0.20,
+  "headroom": {
+    "maximum": "(level - reported) / level",
+    "minimum": "(reported - level) / reported"
+  },
+  "outcome_rule_first_match_wins": [
+    {
+      "rule_line": 1,
+      "outcome": "exit or refer to workout",
+      "when": "a kept event is a payment default or a going-concern paragraph"
+    },
+    {
+      "rule_line": 2,
+      "outcome": "watch-list",
+      "when": "a kept breach or relief event exists, a tested covenant has headroom below the watch cutoff, or a kept amendment is for relief"
+    },
+    {
+      "rule_line": 3,
+      "outcome": "renew with conditions",
+      "when": "a tested covenant has headroom below the conditions cutoff, or a level has no reported figure and no reason"
+    },
+    {
+      "rule_line": 4,
+      "outcome": "incomplete (no recommendation)",
+      "when": "no covenant was tested"
+    },
+    {
+      "rule_line": 5,
+      "outcome": "renew",
+      "when": "none of the above"
+    }
+  ],
+  "downside": {
+    "falls": ["-10%", "-20%", "-30%"],
+    "maximum": "reported / (1 - fall)",
+    "minimum": "reported * (1 - fall)"
+  },
+  "for_relief_definition": "An amendment is for relief when it loosens a financial covenant level and, at the fiscal year end covered by the prior filing, the reported ratio was within the relief headroom of the level then in force. Headroom is compared unrounded."
+}
