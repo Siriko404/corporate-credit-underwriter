@@ -44,7 +44,7 @@ class SpringingTest(unittest.TestCase):
         cases = [
             (True, "yes", True),
             (True, "no", False),
-            (True, "unknown", False),
+            (True, "unknown", True),
             (False, "yes", True),
             (False, "no", True),
             (False, "unknown", True),
@@ -58,7 +58,7 @@ class SpringingTest(unittest.TestCase):
 
         untriggered = [
             cov(name="a", springing=True, trigger="no"),
-            cov(name="b", springing=True, trigger="unknown"),
+            cov(name="b", springing=True, trigger="no"),
         ]
         got_all = verdict.decide(untriggered)
         self.assertEqual(got_all["outcome"], "incomplete (no recommendation)")

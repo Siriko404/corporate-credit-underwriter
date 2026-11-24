@@ -45,6 +45,18 @@ class DownsideMathTest(unittest.TestCase):
         self.assertEqual(by_name["bs"]["label"], "not earnings-scaled")
         self.assertEqual(by_name["breached"]["label"], "in breach at 0%")
 
+    def test_spec_labels(self):
+        rows = downside.table(
+            [
+                cov(name="other", basis="other"),
+                cov(name="nonpos", basis="earnings", level="4.75", reported="0"),
+            ],
+            {},
+        )
+        by_name = {row["name"]: row for row in rows}
+        self.assertEqual(by_name["other"]["label"], "not earnings-scaled")
+        self.assertEqual(by_name["nonpos"]["label"], "in breach at 0%")
+
     def test_covenant_free(self):
         rows = downside.table(
             [],

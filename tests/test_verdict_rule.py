@@ -153,5 +153,56 @@ class FccrOnlyTest(unittest.TestCase):
         self.assertEqual(got["not_tested"], [])
 
 
+class SchemaNamesTest(unittest.TestCase):
+    def test_event_type_field(self):
+        got = verdict.decide([
+            {"kind": "event", "event_type": "payment_default", "name": "notice"},
+        ])
+        self.assertEqual(got["rule_line"], 1)
+
+    def test_trigger_met_field(self):
+        fccr = cov(
+            "FCCR", "minimum", "1.10", "1.50",
+            springing=True, trigger_met="yes", trigger=None, facility="RCF",
+        )
+        got = verdict.decide([fccr])
+        self.assertEqual(got["tested"], ["FCCR"])
+        self.assertEqual(got["binding"]["name"], "FCCR")
+
+    def test_not_reported_reason_field(self):
+        row = cov(
+            "lev", "maximum", "4.75", None,
+            not_reported_reason="the filing explains the missing ratio",
+            reason=None,
+        )
+        got = verdict.decide([row])
+        self.assertNotEqual(got["rule_line"], 3)
+        self.assertEqual(got["not_tested"], ["lev"])
+
+
+class EventFieldTest(unittest.TestCase):
+    def test_names_are_not_events(self):
+        rows = [
+            cov(name="covenant_breach", level="4.75", reported="3.30"),
+            {"kind": "amendment", "name": "going_concern", "change": "extend maturity"},
+        ]
+        got = verdict.decide(rows)
+        self.assertEqual(got["rule_line"], 5)
+
+
+class WaiverReliefTest(unittest.TestCase):
+    def test_waiver_of_breach_is_relief(self):
+        rows = [
+            cov("lev", level="6.0", reported="3.0"),
+            {
+                "kind": "amendment",
+                "name": "lev",
+                "change": "waiver of the covenant breach under the credit agreement",
+            },
+        ]
+        got = verdict.decide(rows)
+        self.assertEqual(got["rule_line"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,7 +70,10 @@ def is_testable(row: dict) -> bool:
         springing = springing.strip().lower() in ("true", "yes", "1")
     if not springing:
         return True
-    return str(row.get("trigger") or "").strip().lower() == "yes"
+    state = row.get("trigger_met")
+    if state is None:
+        state = row.get("trigger")
+    return str(state or "").strip().lower() != "no"
 
 
 def headroom(cov: dict) -> Decimal | str:
@@ -91,11 +94,26 @@ def _is_amendment(row: dict) -> bool:
 
 
 def _event_kind(row: dict) -> str | None:
-    for key in ("event", "kind", "name", "id"):
-        value = str(row.get(key) or "").strip().lower()
-        if value in _EXIT_EVENTS or value in _WATCH_EVENTS:
-            return value
-    return None
+    if str(row.get("kind") or "").strip().lower() != "event":
+        return None
+    value = row.get("event_type")
+    if value is None:
+        value = row.get("event")
+    value = str(value or "").strip().lower()
+    return value if value in _EXIT_EVENTS or value in _WATCH_EVENTS else None
+
+
+def _waiver_relief(rows: list[dict]) -> bool:
+    phrases = _rule().get("waiver_relief_phrases")
+    if not isinstance(phrases, list) or not phrases:
+        phrases = ["waiver", "made to avoid", "avoid a covenant breach"]
+    for row in rows:
+        if str(row.get("kind") or "").strip().lower() != "amendment":
+            continue
+        text = str(row.get("change") or "").lower()
+        if any(str(phrase).lower() in text for phrase in phrases):
+            return True
+    return False
 
 
 def _relief(rows: list[dict], cutoff: Decimal) -> bool:
@@ -152,7 +170,10 @@ def decide(kept: list[dict]) -> dict:
         value = headroom(row)
         if not isinstance(value, Decimal):
             not_tested.append(_name(row))
-            if row.get("reason") is None:
+            reason = row.get("not_reported_reason")
+            if reason is None:
+                reason = row.get("reason")
+            if reason is None:
                 unreported_without_reason = True
             continue
         tested.append(_name(row))
@@ -183,6 +204,7 @@ def decide(kept: list[dict]) -> dict:
         any(kind in _WATCH_EVENTS for kind in events)
         or any(value < watch for _, value in headrooms)
         or _relief(rows, relief_cutoff)
+        or _waiver_relief(rows)
     ):
         return _result("watch-list", 2, binding, tested, not_tested)
     if (

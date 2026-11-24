@@ -12,7 +12,7 @@
     {
       "rule_line": 1,
       "outcome": "exit or refer to workout",
-      "when": "a kept event is a payment default or a going-concern paragraph"
+      "when": "a kept event row has event_type payment_default or going_concern"
     },
     {
       "rule_line": 2,
@@ -40,5 +40,6 @@
     "maximum": "reported / (1 - fall)",
     "minimum": "reported * (1 - fall)"
   },
-  "for_relief_definition": "An amendment is for relief when it loosens a financial covenant level and, at the fiscal year end covered by the prior filing, the reported ratio was within the relief headroom of the level then in force. Headroom is compared unrounded."
+  "waiver_relief_phrases": ["waiver", "waived", "made to avoid", "avoid a covenant breach"],
+  "for_relief_definition": "An amendment or waiver is for relief when the filing calls it a waiver of, or says it was made to avoid, a covenant breach; or when it loosens a financial covenant level (a higher maximum or a lower minimum) and, at the fiscal year end before the amendment, the reported ratio was within the relief headroom of the level then in force (relative headroom, compared unrounded). Otherwise it is not an event: it stays an amendment and is left to the owner's note."
 }

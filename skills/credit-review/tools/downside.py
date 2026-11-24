@@ -70,8 +70,8 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         level = verdict.to_decimal(row.get("level"))
         direction = verdict.direction(row)
         basis = str(row.get("basis") or "").strip().lower()
-        not_scaled = "balance" in basis or row.get("earnings_scaled") is False
-        breached = (
+        not_scaled = basis in ("balance_sheet", "balance sheet", "other") or row.get("earnings_scaled") is False
+        breached = (reported is not None and reported <= 0) or (
             level is not None
             and reported is not None
             and (reported > level if direction == "maximum" else reported < level)
