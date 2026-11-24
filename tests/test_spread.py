@@ -1,0 +1,102 @@
+import json
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+_FIXTURE = _ROOT / "tests" / "fixtures" / "KOP" / "companyfacts.json"
+_RULES_PATH = _ROOT / "skills" / "credit-review" / "data" / "tag_rules.json"
+
+import spread
+
+ACCN = "0001315257-26-000012"
+FY_END = date(2025, 12, 31)
+FY_END_S = "2025-12-31"
+
+
+def _rules():
+    return json.loads(_RULES_PATH.read_text(encoding="utf-8"))
+
+
+def _companyfacts():
+    return json.loads(_FIXTURE.read_text(encoding="utf-8"))["facts"]
+
+
+def _row(result, line, end=FY_END_S):
+    for row in result["rows"]:
+        if row["line"] == line and row["period_end"] == end:
+            return row
+    raise AssertionError("no row for {0} at {1}".format(line, end))
+
+
+class KopSpreadTest(unittest.TestCase):
+    def setUp(self):
+        self.result = spread.build(_companyfacts(), FY_END, ACCN, _rules())
+
+    def test_kop_core(self):
+        self.assertEqual(round(_row(self.result, "revenue")["value"] / 1e6, 1), 1879.3)
+        self.assertEqual(round(_row(self.result, "operating_income")["value"] / 1e6, 1), 167.8)
+        debt = (
+            _row(self.result, "debt_current")["value"]
+            + _row(self.result, "debt_noncurrent")["value"]
+        )
+        self.assertEqual(round(debt / 1e6, 1), 919.2)
+
+    def test_debt_current_present(self):
+        row = _row(self.result, "debt_current")
+        self.assertEqual(row["tag"], "LongTermDebtCurrent")
+        self.assertNotIn(["debt_current", FY_END_S], self.result["no_fact"])
+
+
+class DepAmortTest(unittest.TestCase):
+    def test_dep_amort_no_partial_sum(self):
+        def fact(value):
+            return {"start": "2025-01-01", "end": FY_END_S, "val": value,
+                    "accn": ACCN, "filed": "2026-02-26"}
+
+        companyfacts = {"us-gaap": {
+            "Depreciation": {"units": {"USD": [fact(57600000)]}},
+            "AmortizationOfIntangibleAssets": {"units": {"USD": [fact(16000000)]}},
+        }}
+        rules = [r for r in _rules() if r["line"] == "dep_amort"]
+        result = spread.build(companyfacts, FY_END, ACCN, rules)
+        self.assertFalse([r for r in result["rows"] if r["line"] == "dep_amort"])
+        self.assertTrue(any(n[0] == "dep_amort" for n in result["no_fact"]))
+        self.assertNotIn(73600000, [r["value"] for r in result["rows"]])
+
+
+class FirstFiledTest(unittest.TestCase):
+    def test_first_filed_wins(self):
+        def fact(value, accn, filed):
+            return {"start": "2025-01-01", "end": FY_END_S, "val": value,
+                    "accn": accn, "filed": filed}
+
+        companyfacts = {"us-gaap": {"Revenues": {"units": {"USD": [
+            fact(1000, "ACC-LATE", "2026-03-01"),
+            fact(900, "ACC-EARLY", "2026-02-01"),
+        ]}}}}
+        rules = [{"line": "revenue", "kind": "flow", "tags": ["Revenues"]}]
+        result = spread.build(companyfacts, FY_END, "ACC-LATE", rules)
+        row = _row(result, "revenue")
+        self.assertEqual(row["value"], 900)
+        self.assertIn(1000, [a["value"] for a in row["alternates"]])
+
+
+class DurationTest(unittest.TestCase):
+    def test_52_53_week_year(self):
+        def flow(days):
+            start = FY_END - timedelta(days=days)
+            return {"start": start.isoformat(), "end": FY_END_S}
+
+        self.assertTrue(spread._qualifies(flow(364), "flow", FY_END_S, ACCN))
+        self.assertTrue(spread._qualifies(flow(371), "flow", FY_END_S, ACCN))
+        self.assertFalse(spread._qualifies(flow(340), "flow", FY_END_S, ACCN))
+        self.assertTrue(spread._qualifies({"end": FY_END_S, "val": 1},
+                                          "balance", FY_END_S, ACCN))
+        self.assertFalse(spread._qualifies(
+            {"start": "2025-01-01", "end": FY_END_S, "val": 1},
+            "balance", FY_END_S, ACCN))
+
+
+if __name__ == "__main__":
+    unittest.main()

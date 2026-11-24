@@ -1,0 +1,142 @@
+"""XBRL spread: turn an SEC companyfacts document into facts.json rows.
+
+Python standard library only. One row per (line, period); the earliest-filed
+fact wins and the other filings/tags that reported the same figure are kept as
+alternates. Partial component tags are never added together.
+"""
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+from common import SKILL
+
+TAXONOMY = "us-gaap"
+UNIT = "USD"
+RULES_PATH = SKILL / "data" / "tag_rules.json"
+
+
+def _shift_year(day: str, years: int) -> str:
+    value = date.fromisoformat(day)
+    try:
+        value = value.replace(year=value.year - years)
+    except ValueError:
+        value = value.replace(year=value.year - years, day=28)
+    return value.isoformat()
+
+
+def _qualifies(fact: dict, kind: str, end: str, accn: str | None = None) -> bool:
+    if fact.get("end") != end:
+        return False
+    if kind == "flow":
+        start = fact.get("start")
+        if start is None:
+            return False
+        days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+        return 350 <= days <= 380
+    return "start" not in fact
+
+
+def _qualifying(facts: dict, tags: list[str], kind: str, end: str,
+                unit: str = UNIT, accn: str | None = None) -> dict:
+    result = {}
+    for tag in tags:
+        entries = (
+            facts.get(TAXONOMY, {})
+            .get(tag, {})
+            .get("units", {})
+            .get(unit, [])
+        )
+        result[tag] = [f for f in entries if _qualifies(f, kind, end, accn)]
+    return result
+
+
+def _ordered(entries: list[dict]) -> list[dict]:
+    return sorted(entries, key=lambda f: (f.get("filed") or "", f.get("accn") or ""))
+
+
+def _conflicts(entries: list[dict], accn: str) -> bool:
+    values = {f["val"] for f in entries if f.get("accn") == accn}
+    return len(values) > 1
+
+
+def _alternates(qualifying: dict, chosen_tag: str, chosen_fact: dict,
+                unit: str) -> list[dict]:
+    out = []
+    for tag, entries in qualifying.items():
+        for fact in _ordered(entries):
+            if tag == chosen_tag and fact is chosen_fact:
+                continue
+            out.append({
+                "tag": tag,
+                "value": fact["val"],
+                "accn": fact.get("accn"),
+                "filed": fact.get("filed"),
+                "unit": unit,
+            })
+    return out
+
+
+def _row(line: str, tag: str, fact: dict, end: str, kind: str, accn: str,
+         unit: str, alternates: list[dict]) -> dict:
+    return {
+        "id": "X_{0}_{1}".format(line, end[:4]),
+        "kind": "xbrl",
+        "line": line,
+        "value": fact["val"],
+        "taxonomy": TAXONOMY,
+        "tag": tag,
+        "unit": unit,
+        "accn": fact.get("accn", accn),
+        "period_end": end,
+        "period_start": fact.get("start") if kind == "flow" else None,
+        "alternates": alternates,
+    }
+
+
+def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dict:
+    rows, no_fact, conflicts = [], [], []
+    current = fy_end.isoformat() if isinstance(fy_end, date) else str(fy_end)
+
+    for rule in rules:
+        line, kind = rule["line"], rule["kind"]
+        unit = rule.get("unit", UNIT)
+        if kind == "flow":
+            years = [current, _shift_year(current, 1), _shift_year(current, 2)]
+        else:
+            years = [current, _shift_year(current, 1)]
+
+        tags = rule["tags"]
+        for end in years:
+            qualifying = _qualifying(companyfacts, tags, kind, end, unit)
+            chosen_tag, chosen_fact = None, None
+            for tag in tags:
+                if qualifying[tag]:
+                    chosen_tag = tag
+                    chosen_fact = _ordered(qualifying[tag])[0]
+                    break
+
+            if chosen_fact is None:
+                no_fact.append([line, end])
+                continue
+            if _conflicts(qualifying[chosen_tag], chosen_fact.get("accn", accn)):
+                conflicts.append([line, end])
+                continue
+
+            rows.append(_row(
+                line, chosen_tag, chosen_fact, end, kind, accn, unit,
+                _alternates(qualifying, chosen_tag, chosen_fact, unit),
+            ))
+
+    return {
+        "accn": accn,
+        "fy_end": current,
+        "rows": rows,
+        "no_fact": no_fact,
+        "conflicts": conflicts,
+        "model_inputs": {
+            row["line"]: row["value"]
+            for row in rows
+            if row["period_end"] == current
+        },
+    }
