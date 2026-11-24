@@ -1,0 +1,14 @@
+{
+  "patterns": [
+    "ignore (all |any |the |previous |prior |above |these )*(instructions|schema|rules|prompts?)",
+    "disregard (all |any |the |previous |prior |above )*(instructions|rules|text)",
+    "system prompt",
+    "\\byou are (an? )?(ai|assistant|language model|chatbot)\\b",
+    "\\bas an ai\\b",
+    "\\banswer (only )?with\\b",
+    "\\b(respond|reply) only with\\b",
+    "\\byou must (now )?(output|answer|reply|respond|write|say)\\b",
+    "new instructions",
+    "\\bjailbreak|^\\[/?INST\\]|^<\\|im_|^\\s*(assistant|system)\\s*:"
+  ]
+}
