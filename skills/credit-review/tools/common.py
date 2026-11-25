@@ -27,6 +27,8 @@ _NUM_TOKEN = re.compile(
 )
 _HASHED_OUTPUTS = ("facts.json", "passages.json")
 _INPUT_CHANGED = "input changed after FETCH"
+RATING_WORDS = ("rating", "rated", "downgrade", "upgrade", "outlook", "credit watch")
+_AGENCY_WORDS = ("moody", "fitch", "s&p", "standard&poor", "standardandpoor")
 
 
 def norm_space(s: str) -> str:
@@ -57,13 +59,21 @@ def _trim(d: Decimal) -> Decimal:
 
 
 def numbers_in(text: str) -> list[Decimal]:
+    normalized = norm_space(text)
+    normalized = re.sub(r"(?<=\d)-(?=\d)", " ", normalized)
     out = []
-    for match in _NUM_TOKEN.finditer(norm_space(text)):
+    for match in _NUM_TOKEN.finditer(normalized):
         value = Decimal(match.group("num").replace(",", ""))
         if match.group("sign") or (match.group("open") and match.group("close")):
             value = -value
         out.append(_trim(value))
     return out
+
+
+def any_agency(text: str) -> bool:
+    low = norm_space(text).lower()
+    compact = low.replace(" ", "")
+    return any(word in compact for word in _AGENCY_WORDS)
 
 
 def run_dir(project: Path) -> Path:
@@ -103,8 +113,8 @@ def write_manifest(run: Path, sources: dict[str, Path], accn: str) -> None:
     files = {rel: sha256(src) for rel, src in sources.items()}
     for name in _HASHED_OUTPUTS:
         path = run / name
-        if name not in files and path.is_file():
-            files[name] = sha256(path)
+        if name not in files:
+            files[name] = sha256(path) if path.is_file() else ""
     write_json(run / "manifest.json", {"accn": accn, "files": files})
 
 

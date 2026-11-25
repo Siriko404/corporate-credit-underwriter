@@ -9,6 +9,7 @@ from common import norm_space
 
 _DATA = Path(__file__).parents[1] / "data" / "scale.json"
 _TABLE = None
+_DEFAULTS = frozenset({"D", "SD", "RD"})
 
 
 def _table() -> dict:
@@ -22,7 +23,7 @@ def _table() -> dict:
 def _column(agency: str) -> str | None:
     name = re.sub(r"[^a-z]", "", (agency or "").lower())
     if "mood" in name:
-        return "moody"
+        return "moodys"
     if "fitch" in name or "poor" in name or name.startswith("sp"):
         return "sp_fitch"
     return None
@@ -33,25 +34,27 @@ def notch(agency: str, grade: str) -> int | None:
     if column is None:
         return None
     target = norm_space(grade).replace(" ", "").lower()
-    for row in _table()["notches"]:
-        if row[column].lower() == target:
-            return row["notch"]
+    for key, value in _table()[column].items():
+        if key.replace(" ", "").lower() == target:
+            return value
     return None
 
 
 def category(notch: int) -> str:
-    for row in _table()["notches"]:
-        if row["notch"] == notch:
-            return row["category"]
+    for name, first, last in _table()["categories"]:
+        if first <= notch <= last:
+            return name
     return ""
 
 
 def is_default(grade: str) -> bool:
-    return norm_space(grade).replace(" ", "").upper() in _table()["defaults"]
+    return norm_space(grade).replace(" ", "").upper() in _DEFAULTS
 
 
 def sp_grade(notch: int) -> str:
-    for row in _table()["notches"]:
-        if row["notch"] == notch:
-            return row["sp_fitch"]
+    if not 1 <= notch <= 21:
+        raise ValueError(f"notch out of range: {notch}")
+    for grade, value in _table()["sp_fitch"].items():
+        if value == notch:
+            return grade
     return ""

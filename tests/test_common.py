@@ -26,6 +26,11 @@ class MoneyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             common.parse_money("5X")
 
+    def test_parse_money_sign(self):
+        self.assertEqual(common.parse_money("0"), 0)
+        self.assertEqual(common.parse_money("-5"), -5)
+        self.assertEqual(common.parse_money("-1.5M"), -1500000)
+
 
 class DateTest(unittest.TestCase):
     def test_parse_date(self):
@@ -41,6 +46,28 @@ class NumbersTest(unittest.TestCase):
         self.assertEqual(common.numbers_in("3.30"), [Decimal("3.3")])
         self.assertEqual(common.numbers_in("$1,879.3 million"), [Decimal("1879.3")])
         self.assertEqual(common.numbers_in("(12.3)"), [Decimal("-12.3")])
+
+    def test_numbers_to_ratio(self):
+        self.assertEqual(common.numbers_in("4.75 to 1.00"), [Decimal("4.75")])
+        self.assertEqual(common.numbers_in("4.75:1"), [Decimal("4.75")])
+
+    def test_year_range(self):
+        self.assertEqual(
+            common.numbers_in("2025-2026"), [Decimal("2025"), Decimal("2026")]
+        )
+        self.assertEqual(common.numbers_in("(12.3)"), [Decimal("-12.3")])
+
+
+class AgencyTest(unittest.TestCase):
+    def test_any_agency(self):
+        self.assertTrue(common.any_agency("Moody's affirmed"))
+        self.assertTrue(common.any_agency("Standard & Poor's"))
+        self.assertTrue(common.any_agency("fitch"))
+        self.assertFalse(common.any_agency("the company"))
+        self.assertEqual(
+            common.RATING_WORDS,
+            ("rating", "rated", "downgrade", "upgrade", "outlook", "credit watch"),
+        )
 
 
 class ManifestTest(unittest.TestCase):
@@ -68,6 +95,17 @@ class ManifestTest(unittest.TestCase):
         facts.write_text('{"a": 1}', encoding="utf-8")
         self.meta.write_text(json.dumps({"latest_accn": "0000000002-26-000002"}), encoding="utf-8")
         self.assertEqual(common.verify_manifest(self.run), "input changed after FETCH")
+
+    def test_manifest_adds_outputs(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            (run / "src").mkdir()
+            (run / "src" / "a.htm").write_text("raw", encoding="utf-8")
+            common.write_manifest(run, {"src/a.htm": run / "src/a.htm"}, "0001")
+            manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                set(manifest["files"]), {"src/a.htm", "passages.json", "facts.json"}
+            )
 
 
 class FailTest(unittest.TestCase):

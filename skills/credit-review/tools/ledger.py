@@ -8,13 +8,17 @@ from common import write_json
 
 class Ledger:
     def __init__(self):
-        self.entries: list[tuple[str, str]] = []
+        self.entries: list[tuple[str, str, Decimal, str, int]] = []
 
     def fig(self, value: Decimal, places: int, marker: str, kind: str = "num") -> str:
-        amount = Decimal(value)
+        raw = Decimal(value)
+        amount = raw
         if kind == "usd_m":
             amount /= Decimal(1000000)
-            places = 1
+        elif kind == "pct":
+            amount *= Decimal(100)
+        elif kind == "bps":
+            amount *= Decimal(10000)
         quantum = Decimal(1).scaleb(-places)
         rounded = amount.quantize(quantum, rounding=ROUND_HALF_EVEN)
         formatted = f"{rounded:,.{places}f}"
@@ -22,8 +26,16 @@ class Ledger:
             formatted += "%"
         elif kind == "x":
             formatted += "x"
-        self.entries.append((marker, formatted))
+        elif kind == "bps":
+            formatted += " bps"
+        self.entries.append((marker, formatted, raw, kind, places))
         return f"{formatted} {marker}"
 
     def dump(self, path) -> None:
-        write_json(path, self.entries)
+        write_json(
+            path,
+            [
+                [marker, formatted, str(raw), kind, places]
+                for marker, formatted, raw, kind, places in self.entries
+            ],
+        )
