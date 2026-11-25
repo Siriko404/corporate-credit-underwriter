@@ -11,9 +11,11 @@ class Stop(Exception):
 
 
 _PINNED = re.compile(r"^([^=\s]+)=(\d+)$")
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _SEC_FIELDS = ("cik", "name", "ticker", "exchange")
-_SUFFIX = re.compile(r"\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|llc|lp|sa|nv|ag|se|the|group|holdings?|de|del)\b")
+_DROP_WORDS = frozenset({
+    "the", "inc", "incorporated", "corp", "corporation", "co", "company",
+    "ltd", "limited", "plc", "holdings", "holding", "group",
+})
 _FILING_KEYS = ("accessionNumber", "form", "filingDate", "reportDate", "primaryDocument")
 
 
@@ -34,16 +36,22 @@ def _entries(tickers: dict) -> list[dict]:
 
 
 def _norm_name(s: str) -> str:
-    text = norm_space(s).lower().replace("'", "").replace("\u2019", "")
-    return _NON_ALNUM.sub(" ", text).strip()
+    text = norm_space(s).casefold().replace("'", "")
+    chars = [ch if ch.isalnum() or ch == "&" else " " for ch in text]
+    return " ".join("".join(chars).split())
 
 
 def _bare_name(s: str) -> str:
-    return " ".join(_SUFFIX.sub(" ", _norm_name(s)).split())
+    words = _norm_name(s).split()
+    while words and words[-1] in _DROP_WORDS:
+        words.pop()
+    if words and words[0] == "the":
+        words.pop(0)
+    return " ".join(words)
 
 
 def _norm_ticker(s: str) -> str:
-    return norm_space(s).upper().replace("-", ".")
+    return norm_space(s).upper().replace(".", "-").replace("/", "-")
 
 
 def match(query: str, tickers: dict) -> list[dict]:
@@ -52,10 +60,10 @@ def match(query: str, tickers: dict) -> list[dict]:
     pinned = _PINNED.fullmatch(q)
     if pinned:
         label, cik = _norm_ticker(pinned.group(1)), int(pinned.group(2))
-        by_cik = [entry for entry in entries if entry["cik"] == cik]
-        if by_cik:
-            return [{**by_cik[0], "ticker": label}]
-        return [{"cik": cik, "ticker": label, "name": "", "exchange": ""}]
+        by_ticker = [entry for entry in entries if _norm_ticker(entry["ticker"]) == label]
+        if by_ticker and by_ticker[0]["cik"] == cik:
+            return [{**by_ticker[0], "ticker": label}]
+        raise Stop(f"No SEC filer matches {q}.")
     if q.isdigit():
         return [entry for entry in entries if entry["cik"] == int(q)]
     ticker = _norm_ticker(q)
@@ -82,12 +90,15 @@ def pick(query: str, tickers: dict) -> dict:
     matches = match(q, tickers)
     if not matches:
         raise Stop(f"No SEC filer matches {q}.")
-    if len(matches) > 1:
+    by_cik: dict[int, dict] = {}
+    for entry in matches:
+        by_cik.setdefault(entry["cik"], entry)
+    if len(by_cik) > 1:
         raise Stop("\n".join(
             f"  {entry['ticker']}  CIK {entry['cik']}  {entry['name']} ({entry['exchange']})"
-            for entry in matches
+            for entry in by_cik.values()
         ))
-    return matches[0]
+    return next(iter(by_cik.values()))
 
 
 def firm_line(query: str, entry: dict) -> str:
@@ -115,8 +126,12 @@ def annual_filings(submissions: dict, as_of: date) -> list[dict]:
     return _filings(submissions, as_of, "10-K")
 
 
-def amendments(submissions: dict, as_of: date) -> list[dict]:
-    return _filings(submissions, as_of, "10-K/A")
+def amendments(submissions: dict, as_of: date, selected: dict) -> list[dict]:
+    period = selected.get("fy_end") or selected.get("reportDate")
+    return [
+        row for row in _filings(submissions, as_of, "10-K/A")
+        if row["fy_end"] == period
+    ]
 
 
 def latest_10k(submissions: dict, as_of: date) -> dict:
@@ -129,12 +144,14 @@ def latest_10k(submissions: dict, as_of: date) -> dict:
 def scope(submissions: dict, revenue_units: set[str]) -> None:
     raw = submissions.get("sic")
     if raw is None or not str(raw).strip():
-        raise Stop("Out of scope: SIC not stated")
+        raise Stop("Out of scope: SIC code missing")
     try:
         sic = int(str(raw).strip())
     except ValueError:
-        raise Stop(f"Out of scope: invalid SIC {raw}") from None
+        raise Stop("Out of scope: SIC code missing") from None
     if 4900 <= sic <= 4999 or 6000 <= sic <= 6999:
-        raise Stop(f"Out of scope: SIC {sic}")
+        raise Stop(f"Out of scope: financial or utility SIC {sic}")
+    if not revenue_units:
+        raise Stop("Out of scope: no USD revenue facts")
     if "USD" not in revenue_units:
         raise Stop("Out of scope: revenue not reported in USD")

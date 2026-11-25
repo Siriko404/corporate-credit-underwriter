@@ -10,6 +10,7 @@ if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 
 import resolve
+from tests import _evidence
 
 _FIX = _ROOT / "tests" / "fixtures"
 
@@ -31,10 +32,12 @@ class ResolutionTest(unittest.TestCase):
     def test_ambiguous(self):
         with self.assertRaises(resolve.Stop) as caught:
             resolve.pick("Liberty", _tickers())
-        lines = str(caught.exception).splitlines()
-        self.assertEqual(len(lines), 3)
-        for line in lines:
-            self.assertRegex(line, r"^  \S+  CIK \d+  .+ \(.+\)$")
+        self.assertEqual(
+            str(caught.exception),
+            "  LBC  CIK 1000004  Liberty Bell Manufacturing (NYSE)\n"
+            "  LCS  CIK 1000005  Liberty Cove Systems (NASDAQ)\n"
+            "  LFG  CIK 1000006  Liberty Fields Group (NASDAQ)",
+        )
 
     def test_sj_prints_firm(self):
         entry = resolve.pick("SJ", _tickers())
@@ -81,6 +84,46 @@ class ResolutionTest(unittest.TestCase):
     def test_exact_cik(self):
         self.assertEqual(resolve.pick("1000001", _tickers())["ticker"], "SJ")
 
+    def test_name_suffixes(self):
+        tickers = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [[123, "ACME HOLDINGS INC", "ACME", "NYSE"]],
+        }
+        for query in ("Acme Holdings, Inc.", "ACME HOLDINGS", "The Acme Co."):
+            with self.subTest(query=query):
+                self.assertEqual(
+                    resolve.pick(query, tickers)["name"],
+                    "ACME HOLDINGS INC",
+                )
+        smiths = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [[124, "Smith Sons", "SMTH", "NYSE"]],
+        }
+        self.assertEqual(resolve.match("Smith & Sons", smiths), [])
+
+    def test_dual_class_one_match(self):
+        tickers = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [
+                [123, "ACME HOLDINGS INC", "ACME", "NYSE"],
+                [123, "ACME HOLDINGS INC", "ACME.WS", "NYSE"],
+            ],
+        }
+        self.assertEqual(resolve.pick("Acme Holdings, Inc.", tickers)["ticker"], "ACME")
+
+    def test_ticker_cik_mismatch(self):
+        tickers = {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [[123, "ACME HOLDINGS INC", "ACME", "NYSE"]],
+        }
+        with self.assertRaises(resolve.Stop) as caught:
+            resolve.pick("ACME=999", tickers)
+        observed = str(caught.exception)
+        self.assertEqual(observed, "No SEC filer matches ACME=999.")
+        _evidence.write("oos02_non_sec_ambiguous.json", {
+            "ticker_cik_mismatch_message": observed,
+        })
+
 
 class FilingsTest(unittest.TestCase):
     def setUp(self):
@@ -106,9 +149,17 @@ class FilingsTest(unittest.TestCase):
         })
 
     def test_amendments(self):
-        rows = resolve.amendments(self.submissions, self.as_of)
+        selected = resolve.latest_10k(self.submissions, self.as_of)
+        rows = resolve.amendments(self.submissions, self.as_of, selected)
         self.assertEqual([row["filed"] for row in rows], ["2026-02-20"])
         self.assertEqual(rows[0]["accn"], "0001000001-26-000003")
+
+    def test_amendments_same_period(self):
+        submissions = _submissions("amendments")
+        selected = resolve.latest_10k(submissions, self.as_of)
+        rows = resolve.amendments(submissions, self.as_of, selected)
+        self.assertEqual([row["accn"] for row in rows], ["0001000123-26-000002"])
+        self.assertEqual(rows[0]["fy_end"], selected["fy_end"])
 
     def test_as_of_filters_future(self):
         rows = resolve.annual_filings(self.submissions, date(2026, 2, 1))
