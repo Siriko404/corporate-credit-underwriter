@@ -20,8 +20,21 @@ _QUANT = {
     "ratio": Decimal("0.0001"),
 }
 _TOL = {"usd": 0.5, "days": 0.05, "ratio": 0.00005}
+_LINE_ID = re.compile(r"^X_(.+)_([0-9]{4})$")
 
-missing: dict[str, dict[int, list[str]]] = {}
+
+def _line_of(rid: str) -> str:
+    match = _LINE_ID.fullmatch(rid)
+    if match is not None:
+        return match.group(1)
+    match = _TAIL_YEAR.search(rid)
+    if match is not None:
+        rid = rid[: match.start()]
+    return rid[2:] if rid.startswith("X_") else rid
+
+
+def _lines(rids) -> list[str]:
+    return _unique(_line_of(rid) for rid in rids)
 
 
 def _decimal(value) -> Decimal:
@@ -112,9 +125,14 @@ def _inputs(facts: dict) -> tuple[dict, list[int]]:
     if isinstance(rows, list):
         for row in rows:
             rid = row.get("id")
+            value = row.get("value")
             if rid is not None:
-                values[rid] = row.get("value")
+                values[rid] = value
+            line = row.get("line")
             year = _year_of(row)
+            if isinstance(line, str) and year is not None:
+                values[f"X_{line}_{year}"] = value
+                values[f"{line}_{year}"] = value
             if year is not None:
                 years.add(year)
     elif isinstance(facts, dict):
@@ -160,10 +178,10 @@ def _rounded(value: Decimal, unit: str) -> Decimal:
         quantum = quantum / 10
 
 
-def build(facts: dict, defs: dict) -> dict:
+def _compute(facts: dict, defs: dict) -> tuple[dict, list[dict]]:
     values, years = _inputs(facts)
-    missing.clear()
     result: dict[str, dict[int, Decimal | None]] = {}
+    missing: list[dict] = []
     for name, definition in _definitions(defs):
         template = definition["formula"]
         unit = definition["unit"]
@@ -176,7 +194,9 @@ def build(facts: dict, defs: dict) -> dict:
             ]
             if absent:
                 per_year[year] = None
-                missing.setdefault(name, {})[year] = absent
+                missing.append(
+                    {"ratio_id": name, "year": year, "missing": _lines(absent)}
+                )
                 continue
             context = {rid: _decimal(values[rid]) for rid in ids}
             divisor = _divisor(formula)
@@ -196,12 +216,28 @@ def build(facts: dict, defs: dict) -> dict:
                 ZeroDivisionError,
             ):
                 per_year[year] = None
-                missing.setdefault(name, {})[year] = divisor_ids
+                missing.append(
+                    {
+                        "ratio_id": name,
+                        "year": year,
+                        "missing": _lines(divisor_ids or ids),
+                    }
+                )
                 continue
             if not value.is_finite():
                 per_year[year] = None
-                missing.setdefault(name, {})[year] = ids
+                missing.append(
+                    {"ratio_id": name, "year": year, "missing": _lines(ids)}
+                )
                 continue
             per_year[year] = _rounded(value, unit)
         result[name] = per_year
-    return result
+    return result, missing
+
+
+def build(facts: dict, defs: dict) -> dict:
+    return _compute(facts, defs)[0]
+
+
+def build_with_missing(facts: dict, defs: dict) -> tuple[dict, list[dict]]:
+    return _compute(facts, defs)

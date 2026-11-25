@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import unittest
 from decimal import Decimal
@@ -47,6 +48,36 @@ def _defs():
         return json.load(fh)
 
 
+def _rows_facts():
+    rows = []
+    for key, value in _fixture()["facts"].items():
+        match = re.fullmatch(r"X_(.+)_([0-9]{4})", key)
+        if match is None:
+            continue
+        line, year = match.group(1), match.group(2)
+        rows.append(
+            {"line": line, "period_end": "{0}-12-31".format(year), "value": value}
+        )
+    return {"rows": rows}
+
+
+def _without(facts, line, year):
+    dropped = "{0}-".format(year)
+    kept = [
+        row
+        for row in facts["rows"]
+        if not (row["line"] == line and row["period_end"].startswith(dropped))
+    ]
+    return {"rows": kept}
+
+
+_EBIT_2025_MISSING = {
+    "ratio_id": "ebit_to_interest",
+    "year": 2025,
+    "missing": ["interest_expense"],
+}
+
+
 class RatiosTest(unittest.TestCase):
     def test_twenty_ratios(self):
         result = ratios.build(_fixture()["facts"], _defs())
@@ -75,18 +106,33 @@ class RatiosTest(unittest.TestCase):
             for key, value in _fixture()["facts"].items()
             if "interest_expense" not in key
         }
-        result = ratios.build(facts, _defs())
+        result, _missing = ratios.build_with_missing(facts, _defs())
         for name in ("ebit_to_interest", "ebitda_to_interest",
                      "ebit_before_impairment_to_interest", "fixed_charge_cover"):
             for year in (2023, 2024, 2025):
                 self.assertIsNone(result[name][year], (name, year))
-        self.assertIn("ebit_to_interest", ratios.missing)
-        for year in (2023, 2024, 2025):
-            self.assertIn(year, ratios.missing["ebit_to_interest"])
-            self.assertIn(
-                f"X_interest_expense_{year}",
-                ratios.missing["ebit_to_interest"][year],
-            )
+        self.assertIn(_EBIT_2025_MISSING, _missing)
+
+    def test_build_with_missing(self):
+        facts = _without(_rows_facts(), "interest_expense", 2025)
+        result, missing = ratios.build_with_missing(facts, _defs())
+        self.assertIsNone(result["ebit_to_interest"][2025])
+        self.assertIn(_EBIT_2025_MISSING, missing)
+        self.assertTrue(
+            all(set(item) == {"ratio_id", "year", "missing"} for item in missing)
+        )
+
+    def test_no_module_missing(self):
+        self.assertFalse(hasattr(ratios, "missing"))
+        missing_a = ratios.build_with_missing(
+            _without(_rows_facts(), "interest_expense", 2025), _defs()
+        )[1]
+        missing_b = ratios.build_with_missing(_rows_facts(), _defs())[1]
+        self.assertIsNot(missing_a, missing_b)
+        self.assertIn(_EBIT_2025_MISSING, missing_a)
+        self.assertNotIn(_EBIT_2025_MISSING, missing_b)
+        missing_a.append({"sentinel": True})
+        self.assertNotIn({"sentinel": True}, missing_b)
 
 
 if __name__ == "__main__":
