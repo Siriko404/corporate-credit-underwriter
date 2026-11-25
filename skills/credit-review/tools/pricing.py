@@ -17,12 +17,25 @@ _UNITS = {
 }
 _RATE = Decimal("0.0000001")
 _USD = Decimal(1)
-_PCT = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*%")
-_BPS = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*bps", re.I)
-_FLOATING = re.compile(r"sofr|libor|base rate", re.I)
-_NON_ISSUER = re.compile(r"notes?|bonds?|facilit|term loan|revolver", re.I)
+_NUMBER = r"[+-]?\d+(?:\.\d+)?"
+_FLOATING_RATE = re.compile(
+    rf"^\s*(?:term\s+)?(?:sofr|libor|prime|base\s+rate)\s*\+\s*({_NUMBER})\s*(%|bps)\s*$",
+    re.I,
+)
+_FIXED_RATE = re.compile(rf"^\s*({_NUMBER})\s*%\s*$")
+_ISSUER_POSITIVE = (
+    "issuer", "corporate credit", "corporate family", "issuer default", "the company",
+)
+_ISSUER_NEGATIVE = (
+    "note", "bond", "debenture", "term loan", "facility", "revolv", "secured", "senior",
+)
+_LEGAL_SUFFIXES = {
+    "inc", "incorporated", "corp", "corporation", "co", "company", "llc", "ltd",
+    "limited", "plc", "ag", "sa",
+}
 
 _NO_RATE = "ROE at current rate: not computed (no single current rate)"
+_NO_RATE_WC = "not computed (no single current rate)"
 _FLOATING_LABEL = "floating spread over desk base rate"
 _FULL_COMMITMENT = "priced on full commitment; no CCF applied"
 _MODEL_LABEL = "model grade (approximation to agency default table)"
@@ -108,20 +121,17 @@ def _largest_facility(kept: list[dict]) -> dict | None:
     ))[0]
 
 
-def _current_rate(text, funding_cost: Decimal) -> tuple[Decimal | None, list[str]]:
-    if not text or "grid" in str(text).lower():
-        return None, [_NO_RATE]
-    match = _BPS.search(str(text))
+def _current_rate(text, funding_cost: Decimal) -> tuple[Decimal | None, str | None]:
+    raw = str(text or "").strip()
+    match = _FLOATING_RATE.match(raw)
     if match:
-        spread = _decimal(match.group(1)) / Decimal(10000)
-    else:
-        match = _PCT.search(str(text))
-        if match is None:
-            return None, [_NO_RATE]
-        if not _FLOATING.search(str(text)):
-            return _rate(_decimal(match.group(1)) / Decimal(100)), []
-        spread = _decimal(match.group(1)) / Decimal(100)
-    return _rate(funding_cost + spread), [_FLOATING_LABEL]
+        spread = _decimal(match.group(1))
+        spread /= Decimal(10000) if match.group(2).lower() == "bps" else Decimal(100)
+        return _rate(funding_cost + spread), _FLOATING_LABEL
+    match = _FIXED_RATE.match(raw)
+    if match:
+        return _rate(_decimal(match.group(1)) / Decimal(100)), None
+    return None, None
 
 
 def _model_grade(model_grades) -> tuple[int, str, str] | None:
@@ -147,14 +157,34 @@ def _model_grade(model_grades) -> tuple[int, str, str] | None:
     return best[0], best[1], _MODEL_LABEL
 
 
-def _issuer_grade(kept: list[dict], messages: list[str]) -> tuple[int, str, str] | None:
+def _name_key(filer_name) -> str:
+    if not filer_name:
+        return ""
+    tokens = re.sub(r"[^a-z0-9\s]", " ", str(filer_name).casefold()).split()
+    while tokens and tokens[-1] in _LEGAL_SUFFIXES:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def _is_issuer_rating(what, name_key: str) -> bool:
+    text = str(what or "").casefold()
+    positive = (name_key and name_key in text) or any(
+        token in text for token in _ISSUER_POSITIVE
+    )
+    negative = any(token in text for token in _ISSUER_NEGATIVE)
+    return bool(positive) and not negative
+
+
+def _issuer_grade(
+    kept: list[dict], messages: list[str], name_key: str
+) -> tuple[int, str, str] | None:
     best = None
     for row in kept:
         if not isinstance(row, dict) or row.get("kind") != "rating":
             continue
         grade = str(row.get("grade") or "")
         what = str(row.get("what_is_rated") or "")
-        if _NON_ISSUER.search(what):
+        if not _is_issuer_rating(what, name_key):
             messages.append(f"Notes/bonds/facility ratings listed, not used: {grade} ({what})")
             continue
         number = notch(row.get("agency"), grade)
@@ -167,7 +197,13 @@ def _issuer_grade(kept: list[dict], messages: list[str]) -> tuple[int, str, str]
     return best[0], best[1], _10K_LABEL
 
 
-def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: dict) -> dict:
+def price(
+    kept: list[dict],
+    model_grades: list[dict] | None,
+    args: dict,
+    data: dict,
+    filer_name: str | None = None,
+) -> dict:
     """Price the largest facility (or ``--amount``) and return Decimal figures."""
     result = _blank()
     args = args or {}
@@ -194,65 +230,78 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
 
     result["term_years"] = int(args.get("term_years") or 5)
 
-    amount_arg = _money_arg(args.get("amount"))
+    info = []
     facility = _largest_facility(kept)
+    amount_arg = _money_arg(args.get("amount"))
     if amount_arg is not None:
         result["amount"] = amount_arg
         result["amount_label"] = _USER_LABEL
-    else:
-        if facility is None:
-            result["messages"].append("not computed (no amount)")
-            return result
+    elif facility is not None:
         result["amount"] = _usd_value(facility, "commitment")
         if _usd_value(facility, "drawn") == 0:
             result["amount_label"] = _FULL_COMMITMENT
-            result["messages"].append(_FULL_COMMITMENT)
+            info.append(_FULL_COMMITMENT)
         else:
             result["amount_label"] = str(facility.get("name") or "")
-
-    if result["amount"] <= 0:
-        result["messages"].append("not computed (no amount)")
-        return result
+    no_amount = result["amount"] is None or result["amount"] <= 0
 
     rate_text = facility.get("rate_text") if facility else None
     result["current_rate_text"] = rate_text or None
-    current_rate, rate_messages = _current_rate(rate_text, _decimal(assumptions["funding_cost"]))
+    current_rate, rate_label = _current_rate(
+        rate_text, _decimal(assumptions["funding_cost"])
+    )
     result["current_rate"] = current_rate
-    result["messages"].extend(rate_messages)
+    no_rate = current_rate is None
 
-    if any(
+    defaulted = any(
         is_default(str(row.get("grade") or ""))
         for row in kept
         if isinstance(row, dict) and row.get("kind") == "rating"
-    ) or is_default(str(args.get("grade") or "")):
-        result["messages"].append("not computed (defaulted rating)")
-        return result
+    ) or is_default(str(args.get("grade") or ""))
 
     selected = _model_grade(model_grades)
     if selected is None:
-        selected = _issuer_grade(kept, result["messages"])
-    if selected is None and args.get("grade"):
+        selected = _issuer_grade(kept, info, _name_key(filer_name))
+    if selected is None and args.get("grade") and not is_default(str(args["grade"])):
         grade = str(args["grade"])
         number = notch("S&P", grade)
         if number is None:
             raise ValueError(f"invalid grade: {grade!r}")
         selected = (number, grade, _USER_LABEL)
-    if selected is None:
-        result["messages"].append("not computed (no grade)")
-        return result
-    number, grade, grade_label = selected
-    band = notch_category(number)
-    result["grade"] = grade
-    result["grade_label"] = grade_label
-    result["category"] = band or "unrated"
+    no_grade = selected is None and not defaulted
+    if selected is not None:
+        number, grade, grade_label = selected
+        result["grade"] = grade
+        result["grade_label"] = grade_label
+        result["category"] = notch_category(number) or "unrated"
 
-    if not pd_table.get("filled"):
-        result["messages"].append("not computed (PD table not filled)")
+    filled = bool(pd_table.get("filled"))
+    categories = pd_table.get("categories")
+    if categories is None:
+        categories = pd_table.get("pd")
+    category = result["category"]
+    pd_value = categories.get(category) if (filled and categories and category) else None
+    pd_not_filled = not filled or (bool(category) and pd_value is None)
+
+    messages = []
+    if pd_not_filled:
+        messages.append("not computed (PD table not filled)")
+    if no_amount:
+        messages.append("not computed (no amount)")
+    if no_grade:
+        messages.append("not computed (no grade)")
+    if defaulted:
+        messages.append("not computed (defaulted rating)")
+    if no_rate:
+        messages.extend((_NO_RATE, _NO_RATE_WC))
+    elif rate_label:
+        messages.append(rate_label)
+    messages.extend(info)
+    result["messages"] = messages
+
+    if pd_not_filled or no_amount or no_grade or defaulted:
         return result
-    pd_value = pd_table["pd"].get(result["category"])
-    if pd_value is None:
-        result["messages"].append("not computed (PD table not filled)")
-        return result
+
     pd = _decimal(pd_value)
     lgd = _decimal(assumptions["LGD"])
     capital_ratio = _decimal(assumptions["capital_ratio"])
@@ -261,7 +310,7 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
     deposit_margin = _decimal(assumptions["deposit_margin"])
     funding_cost = _decimal(assumptions["funding_cost"])
     risk_weight = _decimal(weights["weights"].get(
-        result["category"], weights["weights"]["unrated"]
+        category, weights["weights"]["unrated"]
     ))
 
     expected_loss = _rate(pd * lgd)

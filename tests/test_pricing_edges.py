@@ -131,6 +131,80 @@ class PricingEdgesTest(unittest.TestCase):
         )
         self.assertIn("not computed (PD table not filled)", result["messages"])
 
+    def test_rate_grammar(self):
+        single = ("SOFR + 1.75%", "Term SOFR + 175 bps", "6.22%")
+        for text in single:
+            with self.subTest(text=text):
+                result = self._price(
+                    [_pricing.facility(rate_text=text), _pricing.rating("BB")]
+                )
+                self.assertIsNotNone(result["current_rate"])
+                self.assertNotIn(
+                    "ROE at current rate: not computed (no single current rate)",
+                    result["messages"],
+                )
+        ambiguous = ("SOFR + 1.50% to 2.25%", "Prime + 1% / SOFR + 2%", "see pricing grid")
+        for text in ambiguous:
+            with self.subTest(text=text):
+                result = self._price(
+                    [_pricing.facility(rate_text=text), _pricing.rating("BB")]
+                )
+                self.assertIsNone(result["current_rate"])
+                self.assertIn(
+                    "ROE at current rate: not computed (no single current rate)",
+                    result["messages"],
+                )
+                self.assertIn("not computed (no single current rate)", result["messages"])
+                self.assertIsNone(result["roe_at_current"])
+                self.assertIsNone(result["wc_roe"])
+
+    def test_issuer_rule(self):
+        cases = [
+            ("Acme Holdings", True),
+            ("corporate credit rating", True),
+            ("senior unsecured notes", False),
+            ("the Company", True),
+            ("term loan facility", False),
+        ]
+        for what, used in cases:
+            with self.subTest(what=what):
+                kept = [_pricing.facility(), _pricing.rating("BB", what=what)]
+                result = pricing.price(
+                    kept, None, {}, self.data, filer_name="Acme Holdings Inc"
+                )
+                if used:
+                    self.assertEqual(result["grade"], "BB")
+                    self.assertEqual(result["grade_label"], "10-K stated rating")
+                else:
+                    self.assertIsNone(result["grade"])
+                    self.assertIn("not computed (no grade)", result["messages"])
+
+    def test_pd_table_schema(self):
+        shipped = _pricing.load("pd_table.json")
+        self.assertEqual(
+            set(shipped),
+            {"filled", "study_title", "study_url", "published_date", "table_ref", "categories"},
+        )
+        self.assertFalse(shipped["filled"])
+        self.assertIsNone(shipped["study_title"])
+        self.assertIsNone(shipped["study_url"])
+        self.assertIsNone(shipped["published_date"])
+        self.assertIsNone(shipped["table_ref"])
+        self.assertEqual(
+            set(shipped["categories"]),
+            {"AAA-AA", "A", "BBB", "BB", "B", "CCC", "CC-C"},
+        )
+        self.assertTrue(all(value is None for value in shipped["categories"].values()))
+
+    def test_message_order(self):
+        result = pricing.price([], None, {}, _pricing.data(_pricing.load("pd_table.json")))
+        blockers = [
+            "not computed (PD table not filled)",
+            "not computed (no amount)",
+            "not computed (no grade)",
+        ]
+        self.assertEqual(result["messages"][:3], blockers)
+
 
 if __name__ == "__main__":
     unittest.main()

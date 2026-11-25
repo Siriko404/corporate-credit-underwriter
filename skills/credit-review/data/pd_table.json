@@ -1,13 +1,15 @@
 {
   "filled": false,
-  "source": "",
-  "publication_date": "",
-  "pd": {
+  "study_title": null,
+  "study_url": null,
+  "published_date": null,
+  "table_ref": null,
+  "categories": {
     "AAA-AA": null,
     "A": null,
     "BBB": null,
-    "B": null,
     "BB": null,
+    "B": null,
     "CCC": null,
     "CC-C": null
   }
