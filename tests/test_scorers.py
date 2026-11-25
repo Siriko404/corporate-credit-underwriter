@@ -1,9 +1,12 @@
 import copy
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -16,11 +19,11 @@ import diff_runs
 
 
 def _cov(name, facility="Revolver", filing="latest", kind_type="maximum",
-         level=3.5, unit="ratio"):
+         level=3.5, unit="ratio", reported=None):
     return {
         "passage_id": "P1", "kind": "covenant", "quote": "quote " + name,
         "name": name, "type": kind_type, "basis": "earnings", "level": level,
-        "reported": None, "unit": unit, "period_end": None,
+        "reported": reported, "unit": unit, "period_end": None,
         "facility": facility, "springing": False, "trigger": None,
         "trigger_met": "unknown", "not_reported_reason": None, "filing": filing,
     }
@@ -46,6 +49,13 @@ def _truth_rows(n=10):
     rows = [_cov("Leverage Ratio %d" % i) for i in range(1, n + 1)]
     rows.append(_event())
     return rows
+
+
+def _cov_two_quote(reported=3.3):
+    row = _cov("Leverage Ratio", reported=reported)
+    row["reported_passage_id"] = "P4"
+    row["reported_quote"] = "The reported ratio was 3.30 at year end."
+    return row
 
 
 def _write_json(path, obj):
@@ -100,6 +110,52 @@ class ScoreTest(unittest.TestCase):
         result = score_ai_read.score(kept, truth)
         self.assertAlmostEqual(result["value_match"], 0.9)
         self.assertFalse(result["pass"])
+
+    def test_numbers_in_normalization_matches(self):
+        truth = [_cov("Leverage Ratio", level=3.5)]
+        kept = [_cov("Leverage Ratio", level="3.50x")]
+        result = score_ai_read.score(kept, truth)
+        self.assertEqual(result["covenant_recall"], 1.0)
+        self.assertEqual(result["value_match"], 1.0)
+
+    def test_type_mismatch_counts(self):
+        truth = [_cov("Leverage Ratio", level=3.5)]
+        kept = [_cov("Leverage Ratio", level="3.50x", kind_type="minimum")]
+        result = score_ai_read.score(kept, truth)
+        self.assertEqual(result["covenant_recall"], 1.0)
+        self.assertEqual(result["value_match"], 0.0)
+        self.assertFalse(result["pass"])
+
+    def test_q3_both_quotes(self):
+        truth = [_cov_two_quote()]
+        raw = copy.deepcopy(truth)
+        checked = {
+            "kept": [],
+            "set_aside": [{
+                "rows_json_row": raw[0],
+                "kind": "covenant",
+                "reason": "reported quote not in passage",
+                "quote": raw[0]["quote"],
+            }],
+        }
+        result = score_ai_read.score(raw, truth, checked)
+        self.assertEqual(result["covenant_recall"], 0.0)
+        self.assertFalse(result["pass"])
+
+    def test_two_quote_kept_counts(self):
+        truth = [_cov_two_quote()]
+        raw = copy.deepcopy(truth)
+        checked = {"kept": [dict(raw[0], id="R1")], "set_aside": []}
+        result = score_ai_read.score(raw, truth, checked)
+        self.assertEqual(result["covenant_recall"], 1.0)
+        self.assertEqual(result["value_match"], 1.0)
+        self.assertTrue(result["pass"])
+
+    def test_two_quote_dropped_not_counted(self):
+        truth = [_cov_two_quote()]
+        kept = [_cov("Leverage Ratio", reported=3.3)]
+        result = score_ai_read.score(kept, truth)
+        self.assertEqual(result["covenant_recall"], 0.0)
 
     def test_match_uses_facility_and_filing(self):
         truth = [_cov("Leverage Ratio", facility="Revolver", filing="latest")]
@@ -259,6 +315,64 @@ class DiffTest(unittest.TestCase):
             self.assertAlmostEqual(result["facility_overlap"], 0.8)
             self.assertFalse(result["pass"])
 
+    def test_facility_dupes(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            a = [_facility("A", 100), _facility("A", 100), _facility("B", 200)]
+            b = [_facility("A", 100), _facility("B", 200), _facility("B", 200)]
+            runs = [_make_run(d, "r0", a), _make_run(d, "r1", b)]
+            result = diff_runs.diff(runs)
+            self.assertLess(result["facility_overlap"], 0.90)
+            self.assertFalse(result["pass"])
+
+    def test_checked_json_is_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            good = _make_run(d, "good", [_cov("Leverage Ratio")])
+            bad = _make_run(d, "bad", [_cov("Leverage Ratio")])
+            _write_json(good / "checked.json",
+                        {"kept": [_cov("Leverage Ratio")], "set_aside": []})
+            _write_json(bad / "checked.json",
+                        {"kept": [_cov("Leverage Ratio", level=9.9)], "set_aside": []})
+            result = diff_runs.diff([good, bad])
+            self.assertFalse(result["covenants"])
+            self.assertFalse(result["pass"])
+
+    def test_checked_rows_ignore_synthetic_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            rating = {
+                "passage_id": "P5", "kind": "rating", "quote": "Rated BB+ by S&P",
+                "agency": "S&P", "grade": "BB+", "what_is_rated": "credit rating",
+                "date": None,
+            }
+            rows = [_cov("Leverage Ratio"), _cov("Interest Cover", level=6.0),
+                    rating, _event()]
+            runs = [_make_run(d, "r0", [], verdict="approved"),
+                    _make_run(d, "r1", [], verdict="approved")]
+            orders = [rows, [rows[1], rows[3], rows[2], rows[0]]]
+            for run, order in zip(runs, orders):
+                kept = [dict(row, id="R%d" % (i + 1)) for i, row in enumerate(order)]
+                _write_json(run / "checked.json", {"kept": kept, "set_aside": []})
+            result = diff_runs.diff(runs)
+            self.assertTrue(result["covenants"])
+            self.assertTrue(result["ratings"])
+            self.assertTrue(result["events"])
+            self.assertTrue(result["pass"])
+
+    def test_verdict_colon_line_detected(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            runs = [self._run_with_outcome(d, "r0", review="renew", decision=False),
+                    self._run_with_outcome(d, "r1", review="decline", decision=False)]
+            for run in runs:
+                review = run / ("review_%s.md" % run.name)
+                review.write_text("verdict: %s\n" % (
+                    "renew" if run.name == "r0" else "decline"), encoding="utf-8")
+            result = diff_runs.diff(runs)
+            self.assertFalse(result["verdict"])
+            self.assertFalse(result["pass"])
+
     def test_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -276,6 +390,72 @@ class DiffTest(unittest.TestCase):
             bad_run = subprocess.run([sys.executable, str(script)] + [str(r) for r in bad],
                                      capture_output=True, text=True)
             self.assertEqual(bad_run.returncode, 1, bad_run.stdout + bad_run.stderr)
+
+
+_AI04_MODELS = {
+    "haiku": "claude-3-5-haiku-20241022",
+    "sonnet": "claude-sonnet-4-20250514",
+    "deepseek": "deepseek-chat",
+}
+
+
+def _write_ai04_agent(base, name, firms, drop_breach=False):
+    agent = base / name
+    agent.mkdir(parents=True)
+    (agent / "model.txt").write_text(
+        "%s 2026-11-20\n" % _AI04_MODELS[name], encoding="utf-8")
+    for ticker, rows in firms.items():
+        firm = agent / ticker
+        firm.mkdir()
+        _write_json(firm / "truth.json", rows)
+        kept = copy.deepcopy(rows)
+        if drop_breach:
+            kept = [r for r in kept
+                    if not (r.get("kind") == "event"
+                            and r.get("event_type") == "covenant_breach")]
+        _write_json(firm / "checked.json", {"kept": kept, "set_aside": []})
+    return agent
+
+
+class AI04Test(unittest.TestCase):
+    def test_run_ai04(self):
+        firms = {
+            "F1": [_cov("Leverage Ratio"), _cov("Interest Cover"), _event()],
+            "F2": [_cov("Leverage Ratio B"), _cov("Interest Cover B"),
+                   _event(event_type="waiver_or_amendment_for_relief")],
+            "F3": [_cov("Leverage Ratio C"), _cov("Interest Cover C"), _event()],
+        }
+        script = _HERE / "run_ai04.py"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            base = root / "logs"
+            for name in _AI04_MODELS:
+                _write_ai04_agent(base, name, firms, drop_breach=(name == "sonnet"))
+            bad_ev = root / "evidence_bad"
+            bad = subprocess.run(
+                [sys.executable, str(script), str(base)],
+                capture_output=True, text=True,
+                env=dict(os.environ, CR_EVIDENCE_DIR=str(bad_ev)))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+
+            shutil.rmtree(base)
+            for name in _AI04_MODELS:
+                _write_ai04_agent(base, name, firms)
+            good_ev = root / "evidence_good"
+            ok = subprocess.run(
+                [sys.executable, str(script), str(base)],
+                capture_output=True, text=True,
+                env=dict(os.environ, CR_EVIDENCE_DIR=str(good_ev)))
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            data = json.loads((good_ev / "ai04_model_versions.json").read_text(
+                encoding="utf-8"))
+            agents = data["agents"]
+            self.assertEqual(set(agents), set(_AI04_MODELS))
+            for name, model in _AI04_MODELS.items():
+                self.assertEqual(agents[name]["model"], model)
+                self.assertEqual(agents[name]["date"], "2026-11-20")
+                date.fromisoformat(agents[name]["date"])
+            self.assertTrue(data["pass"])
 
 
 if __name__ == "__main__":

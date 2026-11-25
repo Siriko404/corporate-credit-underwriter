@@ -4,20 +4,20 @@ Given several runs, check that covenants, ratings, events and the verdict are
 identical across every run. Facilities may drift, but overlap on name,
 commitment, drawn, rate_text and maturity_date must stay >= 0.90.
 
-The verdict comes from the run's real output: decision.json
-recommendation.outcome, else review_*.md "Outcome by rule:"; a top-level
-"verdict" in rows.json is accepted for compatibility. A run with no verdict
-source is an error, never a silent match.
+Kept rows come from each run's checked.json when present, else rows.json.
+The verdict comes from decision.json recommendation.outcome, else review_*.md
+"Outcome by rule:" or "verdict:"; a top-level verdict in rows.json is accepted
+for compatibility. A run with no verdict source is an error, never a silent match.
 
 Usage: python3 diff_runs.py <run-dir> [<run-dir> ...]
-Each run dir holds schema-compliant rows.json ({"rows": [...]}). Exit 0 on
-pass, 1 on fail.
+Exit 0 on pass, 1 on fail.
 """
 from __future__ import annotations
 
 import json
 import re
 import sys
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
 from pathlib import Path
@@ -29,6 +29,7 @@ FACILITY_FIELDS = ("name", "commitment", "drawn", "rate_text", "maturity_date")
 FACILITY_OVERLAP_MIN = 0.90
 _COMPARE_KINDS = {"covenant": "covenants", "rating": "ratings", "event": "events"}
 _REVIEW_OUTCOME = re.compile(r"^\s*Outcome by rule:\s*(.+?)\s*$", re.I | re.M)
+_VERDICT_LINE = re.compile(r"^\s*verdict:\s*(.+?)\s*$", re.I | re.M)
 
 
 def _norm(value) -> object:
@@ -45,7 +46,8 @@ def _norm(value) -> object:
 
 
 def _canonical(rows: list[dict], kind: str) -> list[str]:
-    selected = [r for r in rows if isinstance(r, dict) and r.get("kind") == kind]
+    selected = [{key: value for key, value in r.items() if key != "id"}
+                for r in rows if isinstance(r, dict) and r.get("kind") == kind]
     return sorted(json.dumps(r, sort_keys=True, default=str) for r in selected)
 
 
@@ -55,13 +57,12 @@ def _facility_keys(rows: list[dict]) -> list[tuple]:
 
 
 def _overlap(a: list[tuple], b: list[tuple]) -> float:
-    a_set, b_set = set(a), set(b)
-    if not a_set and not b_set:
+    if not a and not b:
         return 1.0
-    if not a_set or not b_set:
+    if not a or not b:
         return 0.0
-    matched = len(a_set & b_set)
-    return min(matched / len(a_set), matched / len(b_set))
+    matched = sum((Counter(a) & Counter(b)).values())
+    return matched / max(len(a), len(b))
 
 
 def _verdict_from(path: Path, data) -> object:
@@ -74,9 +75,16 @@ def _verdict_from(path: Path, data) -> object:
             if outcome is not None:
                 return outcome
         for review in sorted(path.glob("review_*.md")):
-            match = _REVIEW_OUTCOME.search(review.read_text(encoding="utf-8"))
-            if match:
-                return match.group(1)
+            text = review.read_text(encoding="utf-8")
+            for pattern in (_REVIEW_OUTCOME, _VERDICT_LINE):
+                match = pattern.search(text)
+                if match:
+                    return match.group(1)
+        rows_json = path / "rows.json"
+        if rows_json.is_file():
+            doc = json.loads(rows_json.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and doc.get("verdict") is not None:
+                return doc["verdict"]
     if isinstance(data, dict) and data.get("verdict") is not None:
         return data["verdict"]
     raise ValueError(
@@ -87,9 +95,11 @@ def _verdict_from(path: Path, data) -> object:
 
 def _load(run: Path) -> tuple[list, object]:
     path = Path(run)
-    source = path / "rows.json" if path.is_dir() else path
+    checked = path / "checked.json" if path.is_dir() else None
+    source = checked if checked is not None and checked.is_file() else (
+        path / "rows.json" if path.is_dir() else path)
     data = json.loads(source.read_text(encoding="utf-8"))
-    rows = data if isinstance(data, list) else data.get("rows", [])
+    rows = data if isinstance(data, list) else data.get("rows", data.get("kept", []))
     return rows, _verdict_from(path, data)
 
 
