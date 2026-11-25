@@ -331,10 +331,16 @@ def _downside_rows(ctx: dict, led) -> list[str]:
         name = str(item.get("name") or "")
         shown_name = _name_text(led, name, _name_marker(ctx, name))
         falls = item.get("falls") or {}
-        cells = [
-            _downside_fig(led, falls.get(fall), f"[f:ds:{name}:{fall}]")
-            for fall in _FALLS
-        ]
+        breaches = item.get("breach") or {}
+        cells = []
+        for fall in _FALLS:
+            shown = _downside_fig(led, falls.get(fall), f"[f:ds:{name}:{fall}]")
+            flag = breaches.get(fall)
+            if flag is True:
+                shown = f"{shown} (breach)"
+            elif flag is False:
+                shown = f"{shown} (no breach)"
+            cells.append(shown)
         rows.append(f"| {shown_name} | " + " | ".join(cells) + f" | {item.get('label') or ''} |")
     return rows
 

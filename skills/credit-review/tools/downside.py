@@ -8,7 +8,18 @@ import verdict
 _FALL_KEYS = ("-10%", "-20%", "-30%")
 _TWO_PLACES = Decimal("0.01")
 _MISSING = "not computed (missing input)"
+_NO_BASE = "not computed (no reported or computed value)"
+_NOT_EBITDA = "not applicable (not EBITDA-based)"
 _RATIO_UNITS = frozenset({"ratio", "x", "times", "turns"})
+_NON_EBITDA_BASIS = frozenset({
+    "balance_sheet", "balance sheet", "other", "net_worth", "net worth",
+    "liquidity", "capex",
+})
+_LEVERAGE = ("Debt/EBITDA", "Net Debt/EBITDA", "debt_to_ebitda", "net_debt_to_ebitda")
+_COVERAGE = (
+    "EBITDA/Interest", "EBIT/Interest", "ebitda_to_interest",
+    "ebit_to_interest", "fixed_charge_cover",
+)
 _GAAP = (
     ("Debt/EBITDA", "maximum", ("Debt/EBITDA", "debt_to_ebitda")),
     ("EBIT/Interest", "minimum", ("EBIT/Interest", "ebit_to_interest")),
@@ -56,6 +67,23 @@ def _falls(reported, direction, unit, missing: str = "not computed") -> dict:
     return out
 
 
+def _scaled_falls(base: Decimal, direction: str, unit: str, level: Decimal | None) -> tuple[dict, dict]:
+    falls, breach = {}, {}
+    for key in _FALL_KEYS:
+        fall = _fall_value(key)
+        if direction == "maximum":
+            denominator = Decimal(1) - fall
+            value = base / denominator if denominator else None
+        else:
+            value = base * (Decimal(1) - fall)
+        falls[key] = _format(value, unit) if value is not None else "not computed"
+        if value is None or level is None:
+            breach[key] = False
+        else:
+            breach[key] = value > level if direction == "maximum" else value < level
+    return falls, breach
+
+
 def _ratio_key(text) -> str:
     return str(text or "").replace("_", "").replace("/", "").replace(" ", "").casefold()
 
@@ -101,22 +129,28 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         unit = _unit(row)
         basis = str(row.get("basis") or "").strip().lower()
         not_scaled = (
-            basis in ("balance_sheet", "balance sheet", "other")
+            basis in _NON_EBITDA_BASIS
             or row.get("earnings_scaled") is False
         )
-        breached = (reported is not None and reported <= 0) or (
+        base = reported if reported is not None else _ratio(
+            ratios, _LEVERAGE if direction == "maximum" else _COVERAGE,
+        )
+        breached = (base is not None and base <= 0) or (
             level is not None
-            and reported is not None
-            and (reported > level if direction == "maximum" else reported < level)
+            and base is not None
+            and (base > level if direction == "maximum" else base < level)
         )
-        label = (
-            "not earnings-scaled" if not_scaled
-            else "in breach at 0%" if breached
-            else ""
-        )
+        if not_scaled:
+            falls, breach, label = _not_computed(_NOT_EBITDA), {}, "not earnings-scaled"
+        elif base is None:
+            falls, breach, label = _not_computed(_NO_BASE), {}, _NO_BASE
+        else:
+            falls, breach = _scaled_falls(base, direction, unit, level)
+            label = "in breach at 0%" if breached else ""
         rows.append({
             "name": verdict._name(row),
-            "falls": _not_computed() if not_scaled else _falls(reported, direction, unit),
+            "falls": falls,
+            "breach": breach,
             "label": label,
         })
     if not rows:
