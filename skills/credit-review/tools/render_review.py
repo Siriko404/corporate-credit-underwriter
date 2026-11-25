@@ -168,7 +168,7 @@ def _rate_text_fig(led, text, marker: str) -> str:
         return _with_suffix(shown, suffix)
 
     rendered, count = _RATE_NUMBER.subn(replace, raw)
-    return rendered if count else f"{raw} {marker}"
+    return rendered if count else raw
 
 
 def _to_usd(value, unit) -> Decimal | None:
@@ -189,6 +189,8 @@ def _facility_rows(ctx: dict, led) -> list[str]:
             f"| {row.get('name') or _NOT_STATED} | "
             f"{_money_fig(led, row.get('commitment'), unit, marker)} | "
             f"{_money_fig(led, row.get('drawn'), unit, marker)} | "
+            f"{_money_fig(led, row.get('availability'), unit, marker)} | "
+            f"{_money_fig(led, row.get('letters_of_credit'), unit, marker)} | "
             f"{_rate_text_fig(led, row.get('rate_text'), marker)} | "
             f"{row.get('maturity_date') or _NOT_STATED} |"
         )
@@ -659,7 +661,11 @@ def render(ctx: dict, led: Ledger) -> str:
     if not facilities:
         lines.append(_NOT_STATED)
         lines.append("")
-    _table(lines, "| Facility | Commitment | Drawn | Rate | Maturity |", facilities)
+    _table(
+        lines,
+        "| Facility | Commitment | Drawn | Availability | Letters of Credit | Rate | Maturity |",
+        facilities,
+    )
     lines.append("")
     _table(lines, "| Check | Status | Variance | Tolerance |", _check_rows(ctx, led))
     lines.extend(["", "## 3. Covenants & Downside", ""])

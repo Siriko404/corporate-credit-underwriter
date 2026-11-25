@@ -30,7 +30,9 @@ def _facility_bullets(ctx: dict, led) -> list[str]:
         lines.append(
             f"- {row.get('name') or _NOT_STATED}: commitment "
             f"{_money_fig(led, row.get('commitment'), unit, marker)}; drawn "
-            f"{_money_fig(led, row.get('drawn'), unit, marker)}; rate "
+            f"{_money_fig(led, row.get('drawn'), unit, marker)}; availability "
+            f"{_money_fig(led, row.get('availability'), unit, marker)}; letters of credit "
+            f"{_money_fig(led, row.get('letters_of_credit'), unit, marker)}; rate "
             f"{_rate_text_fig(led, row.get('rate_text'), marker)}; maturity "
             f"{row.get('maturity_date') or _NOT_STATED}"
         )

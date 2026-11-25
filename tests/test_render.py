@@ -161,7 +161,10 @@ class RenderTest(unittest.TestCase):
         self.assertIn("binding covenant: interest coverage (headroom 20.00%) [f:hr:interest coverage]", section.splitlines())
         self.assertIn("| Covenant | Facility | Type | Level | Reported | Headroom | Status |", review)
         self.assertIn("| Covenant | -10% | -20% | -30% | Note |", review)
-        self.assertIn("| Facility | Commitment | Drawn | Rate | Maturity |", review)
+        self.assertIn(
+            "| Facility | Commitment | Drawn | Availability | Letters of Credit | Rate | Maturity |",
+            review,
+        )
         self.assertIn("| Check | Status | Variance | Tolerance |", review)
         self.assertIn("| Line | FY2025 | FY2024 | FY2023 |", review)
         self.assertIn("| Ratio | FY2025 | FY2024 | FY2023 |", review)
