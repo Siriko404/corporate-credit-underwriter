@@ -1,0 +1,37 @@
+[
+  {
+    "input": "ZZZZQX",
+    "kind": "bad_ticker",
+    "exit": 2,
+    "review_files": 0,
+    "note": "no such SEC filer"
+  },
+  {
+    "input": "JPM",
+    "kind": "bank",
+    "exit": 2,
+    "review_files": 0,
+    "note": "SIC 6000-6999 out of scope"
+  },
+  {
+    "input": "DUK",
+    "kind": "utility",
+    "exit": 2,
+    "review_files": 0,
+    "note": "SIC 4900-4999 out of scope"
+  },
+  {
+    "input": "TM",
+    "kind": "foreign_20f_only",
+    "exit": 2,
+    "review_files": 0,
+    "note": "20-F only, no US 10-K"
+  },
+  {
+    "input": "American",
+    "kind": "ambiguous_name",
+    "exit": 2,
+    "review_files": 0,
+    "note": "name matches more than one filer"
+  }
+]
