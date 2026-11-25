@@ -161,5 +161,20 @@
     "kind": "balance",
     "unit": "shares",
     "tags": ["CommonStockSharesOutstanding"]
+  },
+  {
+    "line": "lease_or_other_debt",
+    "kind": "aux",
+    "tags": [
+      "FinanceLeaseLiability",
+      "FinanceLeaseLiabilityCurrent",
+      "FinanceLeaseLiabilityNoncurrent",
+      "OperatingLeaseLiability",
+      "OperatingLeaseLiabilityCurrent",
+      "OperatingLeaseLiabilityNoncurrent",
+      "OtherLongTermDebt",
+      "OtherLongTermDebtCurrent",
+      "OtherLongTermDebtNoncurrent"
+    ]
   }
 ]

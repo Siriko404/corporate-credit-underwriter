@@ -151,5 +151,43 @@ class DurationTest(unittest.TestCase):
             "balance", FY_END_S, ACCN))
 
 
+class LeaseLineTest(unittest.TestCase):
+    def test_lease_lines_spread(self):
+        companyfacts = {"us-gaap": {"OperatingLeaseLiability": {"units": {"USD": [
+            {"end": FY_END_S, "val": 50, "accn": ACCN, "filed": "2026-02-26"},
+        ]}}}}
+        result = spread.build(companyfacts, FY_END, ACCN, _rules())
+        row = _row(result, "lease_or_other_debt")
+        self.assertEqual(row["value"], 50)
+        self.assertNotIn("lease_or_other_debt", result["model_inputs"])
+
+
+class FiscalYearWindowTest(unittest.TestCase):
+    def _fact(self, end):
+        return {"end": end, "val": 10, "accn": ACCN, "filed": "2026-02-26"}
+
+    def _result(self, end):
+        companyfacts = {"us-gaap": {
+            "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [
+                self._fact(end),
+            ]}},
+        }}
+        rules = [{"line": "cash", "kind": "balance",
+                  "tags": ["CashAndCashEquivalentsAtCarryingValue"]}]
+        return spread.build(companyfacts, FY_END, ACCN, rules)
+
+    def test_fy_window(self):
+        near = (FY_END + timedelta(days=5)).isoformat()
+        far = (FY_END + timedelta(days=9)).isoformat()
+        self.assertTrue(any(r["line"] == "cash" for r in self._result(near)["rows"]))
+        self.assertFalse(any(r["line"] == "cash" for r in self._result(far)["rows"]))
+
+
+class ModelInputsTest(unittest.TestCase):
+    def test_model_inputs_empty(self):
+        result = spread.build(_companyfacts(), FY_END, ACCN, _rules())
+        self.assertEqual(result["model_inputs"], {})
+
+
 if __name__ == "__main__":
     unittest.main()

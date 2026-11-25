@@ -13,6 +13,7 @@ from common import SKILL
 
 TAXONOMY = "us-gaap"
 UNIT = "USD"
+FY_WINDOW_DAYS = 7
 RULES_PATH = SKILL / "data" / "tag_rules.json"
 
 
@@ -26,13 +27,16 @@ def _shift_year(day: str, years: int) -> str:
 
 
 def _qualifies(fact: dict, kind: str, end: str, accn: str | None = None) -> bool:
-    if fact.get("end") != end:
+    fact_end = fact.get("end")
+    if fact_end is None:
+        return False
+    if abs((date.fromisoformat(fact_end) - date.fromisoformat(end)).days) > FY_WINDOW_DAYS:
         return False
     if kind == "flow":
         start = fact.get("start")
         if start is None:
             return False
-        days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+        days = (date.fromisoformat(fact_end) - date.fromisoformat(start)).days
         return 350 <= days <= 380
     return "start" not in fact
 
@@ -107,6 +111,8 @@ def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dic
         unit = rule.get("unit", UNIT)
         if kind == "flow":
             years = [current, _shift_year(current, 1), _shift_year(current, 2)]
+        elif kind == "aux":
+            years = [current]
         else:
             years = [current, _shift_year(current, 1)]
 
@@ -140,9 +146,5 @@ def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dic
         "rows": rows,
         "no_fact": no_fact,
         "conflicts": conflicts,
-        "model_inputs": {
-            row["line"]: row["value"]
-            for row in rows
-            if row["period_end"] == current
-        },
+        "model_inputs": {},
     }
