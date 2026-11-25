@@ -51,16 +51,26 @@ def _tie_status(variance: Decimal, tol: Decimal, disclosed: bool) -> str:
     return "variance" if disclosed else "FAIL"
 
 
-def _label(row: dict) -> str:
-    return str(row.get("line", row.get("tag", row.get("name", "")))).strip().lower()
+def _row_value(row: dict, field: str) -> Decimal | None:
+    raw = row.get(field)
+    if raw is None or raw == "":
+        return None
+    return Decimal(str(raw)) * _scale(row.get("unit"))
 
 
-def _first(by_line: dict, *names: str) -> Decimal | None:
-    for name in names:
-        rows = by_line.get(name)
-        if rows:
-            return _value(rows[0])
-    return None
+def _largest(rows: list[dict], field: str) -> dict | None:
+    if not rows:
+        return None
+    return max(rows, key=lambda row: _or_zero(_row_value(row, field)))
+
+
+def _filing_unit(debt_row: dict | None, facilities: list[dict]) -> Decimal:
+    if debt_row is not None:
+        return _scale(debt_row.get("unit"))
+    facility_row = _largest(facilities, "commitment")
+    if facility_row is not None:
+        return _scale(facility_row.get("unit"))
+    return Decimal(1000)
 
 
 def identities(facts: dict) -> list[dict]:
@@ -123,37 +133,55 @@ def debt_tie(facts: dict, kept: list[dict]) -> list[dict]:
     if not year_row:
         year_row = facts
 
-    debt_facts = [year_row.get("debt_current"), year_row.get("debt_noncurrent")]
-    unit = next((item.get("unit", "USD") for item in debt_facts if isinstance(item, dict)), "USD")
-    bs_debt = _or_zero(_value(year_row.get("debt_current"))) + _or_zero(_value(year_row.get("debt_noncurrent")))
-    tol = max(_scale(unit), _DEBT_FRACTION * bs_debt)
-
-    by_line = {}
+    by_kind = {}
     for item in kept or []:
-        by_line.setdefault(_label(item), []).append(item)
-    disclosed = any("lease" in line or "other debt" in line or "other_debt" in line for line in by_line)
+        if isinstance(item, dict):
+            by_kind.setdefault(item.get("kind"), []).append(item)
+    debt_row = _largest(by_kind.get("debt_total", []), "total_debt")
+    facilities = by_kind.get("facility", [])
+    filing_unit = _filing_unit(debt_row, facilities)
 
-    total_debt = _first(by_line, "total_debt")
-    if total_debt is None:
-        total_debt = _value(year_row.get("total_debt"))
-    principal = _first(by_line, "principal", "total_principal")
-    if principal is None:
-        principal = total_debt
+    debt_current = _value(year_row.get("debt_current"))
+    debt_noncurrent = _value(year_row.get("debt_noncurrent"))
+    bs_debt = _or_zero(debt_current) + _or_zero(debt_noncurrent)
+    tol = max(filing_unit, _DEBT_FRACTION * bs_debt)
+    lease = _value(year_row.get("lease_or_other_debt"))
+    disclosed = lease is not None and lease != _ZERO
 
+    total_debt = _row_value(debt_row, "total_debt") if debt_row is not None else None
     out = []
-    if total_debt is not None:
+    if debt_row is None or total_debt is None:
+        out.append({"check": "carrying", "status": "not computed",
+                    "text": "not computed (no debt total row)"})
+    elif debt_current is None and debt_noncurrent is None:
+        out.append({"check": "carrying", "status": "not computed",
+                    "text": "not computed (no balance-sheet debt)"})
+    else:
         carrying = (
             total_debt
-            - _or_zero(_first(by_line, "issuance_costs"))
-            - _or_zero(_first(by_line, "discount"))
+            - _or_zero(_row_value(debt_row, "issuance_costs"))
+            - _or_zero(_row_value(debt_row, "discount"))
         )
         variance = carrying - bs_debt
         out.append({"check": "carrying", "status": _tie_status(variance, tol, disclosed),
                     "variance": variance, "tol": tol})
 
-    maturities = [_or_zero(_value(item)) for item in by_line.get("maturity", [])]
-    if maturities and principal is not None:
-        variance = sum(maturities, _ZERO) - principal
+    maturity_rows = by_kind.get("maturity", [])
+    if not maturity_rows:
+        out.append({"check": "maturity", "status": "not computed",
+                    "text": "not computed (no maturity rows)"})
+        return out
+
+    principal = _row_value(debt_row, "principal_total") if debt_row is not None else None
+    if principal is None:
+        principal = _value(year_row.get("principal_total"))
+    if principal is None:
+        principal = total_debt
+    if principal is None:
+        principal = _value(year_row.get("total_debt"))
+    if principal is not None:
+        maturity_sum = sum((_or_zero(_row_value(item, "amount")) for item in maturity_rows), _ZERO)
+        variance = maturity_sum - principal
         out.append({"check": "maturity", "status": _tie_status(variance, tol, disclosed),
                     "variance": variance, "tol": tol})
     return out
