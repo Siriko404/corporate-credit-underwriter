@@ -11,7 +11,10 @@ EXCLUDED_PARTS = ("cache", "__pycache__")
 
 def load_needles(path=NEEDLES_FILE):
     obj = json.loads(path.read_text(encoding="utf-8"))
-    return obj["needles"], obj["patterns"]
+    needles = []
+    for key in ("names", "tickers", "ciks", "accessions"):
+        needles.extend(obj[key])
+    return needles, obj["patterns"]
 
 
 def scan_hardcoding(root, needles=None, patterns=None):

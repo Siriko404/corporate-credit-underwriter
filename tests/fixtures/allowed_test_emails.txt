@@ -1,0 +1,5 @@
+canary@validtest.org
+file@validfile.org
+env@validenv.org
+tcf@validtcf.org
+probe@valid.example

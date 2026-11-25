@@ -6,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 INVITE = ROOT / "docs" / "INVITE-TEMPLATE.md"
+LITERATURE = ROOT / "docs" / "LITERATURE-A.md"
+LITERATURE_HEADINGS = ["BLM (1998)", "GFC (2020)", "Data", "Not used"]
 
 SLOT = "MODEL-ID-AND-DATE"
 AGENTS = (
@@ -69,6 +71,11 @@ class DocsDisclosureTest(unittest.TestCase):
         text = README.read_text(encoding="utf-8").lower()
         self.assertIn("install.py", text)
         self.assertIn("python3", text)
+
+    def test_literature_sections(self):
+        text = LITERATURE.read_text(encoding="utf-8")
+        headings = re.findall(r"(?m)^## (.+)$", text)
+        self.assertEqual(headings, LITERATURE_HEADINGS)
 
     def test_control_removing_codex_note_fails(self):
         text = _without_line(README.read_text(encoding="utf-8"), CODEX_LINE)
