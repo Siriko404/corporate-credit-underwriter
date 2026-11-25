@@ -10,7 +10,7 @@ import math
 import re
 from datetime import date
 
-_MONEY_UNITS = frozenset({"dollars", "thousands", "millions"})
+_MONEY_UNITS = frozenset({"dollars", "thousands", "millions", "billions"})
 _COVENANT_UNITS = _MONEY_UNITS | {"ratio", "percent"}
 _PASSAGE_ID = re.compile(r"^P\d+$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -27,7 +27,7 @@ _SPEC = {
         "facility": "text_or_null",
         "springing": "boolean",
         "trigger": "text_or_null",
-        "trigger_met": ("enum", frozenset({"yes", "no", "unknown"})),
+        "trigger_met": ("enum_or_null", frozenset({"yes", "no", "unknown"})),
         "not_reported_reason": "text_or_null",
         "filing": ("enum", frozenset({"latest", "prior"})),
     },
@@ -48,6 +48,7 @@ _SPEC = {
     },
     "debt_total": {
         "total_debt": "number_or_null",
+        "principal_total": "number_or_null",
         "current_portion": "number_or_null",
         "issuance_costs": "number_or_null",
         "discount": "number_or_null",
@@ -76,12 +77,7 @@ _SPEC = {
 }
 
 _QUOTED_KINDS = frozenset({"covenant", "facility"})
-
-
-def _number(value) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return isinstance(value, int) or math.isfinite(value)
+_DEFAULT_UNITS = {("covenant", "unit"): "ratio"}
 
 
 def _date(value) -> bool:
@@ -94,52 +90,102 @@ def _date(value) -> bool:
     return True
 
 
-def _valid(value, rule) -> bool:
+def _reason(name: str, value, rule) -> str | None:
+    """The exact set-aside reason for one bad field, or None when it is valid."""
     if isinstance(rule, tuple):
-        return value in rule[1]
+        if rule[0] == "enum_or_null" and value is None:
+            return None
+        if not isinstance(value, str):
+            return f"invalid type for {name}"
+        if value not in rule[1]:
+            return f"invalid value for {name}"
+        return None
     if rule == "text":
-        return isinstance(value, str) and bool(value.strip())
-    if rule == "text_or_null":
-        return value is None or (isinstance(value, str) and bool(value.strip()))
-    if rule == "number":
-        return _number(value)
-    if rule == "number_or_null":
-        return value is None or _number(value)
-    if rule == "boolean":
-        return isinstance(value, bool)
-    if rule == "date_or_null":
-        return value is None or _date(value)
-    if rule == "year":
-        return value == "thereafter" or (isinstance(value, int) and not isinstance(value, bool)
-                                        and 1900 <= value <= 2200)
-    return False
+        if not isinstance(value, str):
+            return f"invalid type for {name}"
+        if not value.strip():
+            return f"empty string field: {name}"
+    elif rule == "text_or_null":
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return f"invalid type for {name}"
+        if not value.strip():
+            return f"empty string field: {name}"
+    elif rule in ("number", "number_or_null"):
+        if value is None:
+            return None if rule == "number_or_null" else f"invalid type for {name}"
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return f"invalid type for {name}"
+        if isinstance(value, float) and not math.isfinite(value):
+            return f"invalid value for {name}"
+    elif rule == "boolean":
+        if not isinstance(value, bool):
+            return f"invalid type for {name}"
+    elif rule == "date_or_null":
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return f"invalid type for {name}"
+        if not _date(value):
+            return f"invalid date: {name}"
+    elif rule == "year":
+        if value == "thereafter":
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            return f"invalid type for {name}"
+        if not 1900 <= value <= 2200:
+            return f"invalid value for {name}"
+    return None
+
+
+def field_names(kind: str) -> frozenset[str]:
+    """Fields listed for ``kind`` in s.4.3; keys outside this set are ignored by CHECK."""
+    return frozenset(_SPEC.get(kind, {}))
+
+
+def default(kind: str, field: str):
+    return _DEFAULT_UNITS.get((kind, field))
 
 
 def validate(row: dict) -> str | None:
-    """Return a reason why the row is structurally invalid, or None when it matches s.4.3."""
+    """Return the exact reason why the row is structurally invalid, or None when it matches s.4.3."""
     if not isinstance(row, dict):
-        return "row is not an object"
+        return "unknown kind"
+    if "kind" not in row:
+        return "missing field: kind"
     kind = row.get("kind")
     if not isinstance(kind, str) or kind not in _SPEC:
-        return f"unknown kind: {kind!r}"
-    passage_id = row.get("passage_id")
-    if not isinstance(passage_id, str) or not _PASSAGE_ID.match(passage_id):
-        return "invalid passage_id"
-    quote = row.get("quote")
-    if not isinstance(quote, str) or not quote.strip():
-        return "missing or empty quote"
+        return "unknown kind"
+    for name in ("passage_id", "quote"):
+        if name not in row:
+            return f"missing field: {name}"
+    passage_id = row["passage_id"]
+    if not isinstance(passage_id, str):
+        return "invalid type for passage_id"
+    if not _PASSAGE_ID.match(passage_id):
+        return "invalid value for passage_id"
+    quote = row["quote"]
+    if not isinstance(quote, str):
+        return "invalid type for quote"
+    if not quote.strip():
+        return "empty string field: quote"
     for field, rule in _SPEC[kind].items():
         if field not in row:
-            return f"missing {field}"
-        if not _valid(row[field], rule):
-            return f"invalid {field}"
-    if kind not in _QUOTED_KINDS and ("reported_quote" in row or "reported_passage_id" in row):
-        return "reported quote only allowed on covenant and facility"
-    if "reported_quote" in row or "reported_passage_id" in row:
+            if (kind, field) in _DEFAULT_UNITS:
+                continue
+            return "missing unit" if field == "unit" else f"missing field: {field}"
+        reason = _reason(field, row[field], rule)
+        if reason is not None:
+            return "invalid unit" if field == "unit" else reason
+    if kind in _QUOTED_KINDS:
         reported_id = row.get("reported_passage_id")
         reported_quote = row.get("reported_quote")
-        if not isinstance(reported_id, str) or not _PASSAGE_ID.match(reported_id):
-            return "invalid reported_passage_id"
-        if not isinstance(reported_quote, str) or not reported_quote.strip():
-            return "missing or empty reported_quote"
+        if (reported_id is None) != (reported_quote is None):
+            return "reported quote incomplete"
+        if reported_id is not None:
+            if not isinstance(reported_id, str) or not _PASSAGE_ID.match(reported_id):
+                return "invalid value for reported_passage_id"
+            if not isinstance(reported_quote, str) or not reported_quote.strip():
+                return "empty string field: reported_quote"
     return None

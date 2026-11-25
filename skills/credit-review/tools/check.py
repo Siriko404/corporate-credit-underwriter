@@ -21,14 +21,21 @@ import scale
 ROUND_CAP = "check.py already ran twice. Rows are final; checked.json is unchanged. Go to step 4."
 PRIOR_REASON = "prior 10-K: only covenant rows allowed"
 RISK_CAP = "exceeds 6-risk cap"
+QUOTE_NOT_FOUND = "quote not found in passage"
+TYPE_MISMATCH = "covenant type does not match quote wording"
+INJECTION = "matches injection filter"
+LEVEL_ADJ = "level not within 60 characters after a limit phrase"
+REPORTED_ADJ = "reported not within 60 characters after an actual phrase"
 MAX_ROUNDS = 2
-_PRIOR_KINDS = frozenset({"covenant", "compliance"})
+_WINDOW = 60
+_PRIOR_KINDS = frozenset({"covenant"})
+_QUOTED_KINDS = frozenset({"covenant", "facility"})
 
 _NUMERIC_FIELDS = {
     "covenant": ("level", "reported"),
     "facility": ("commitment", "drawn", "letters_of_credit", "availability"),
     "maturity": ("year", "amount"),
-    "debt_total": ("total_debt", "current_portion", "issuance_costs", "discount"),
+    "debt_total": ("total_debt", "principal_total", "current_portion", "issuance_costs", "discount"),
     "adjusted_ebitda": ("value",),
 }
 _MAX_PHRASES = (
@@ -38,6 +45,10 @@ _MAX_PHRASES = (
 _MIN_PHRASES = (
     "not less than", "not permitted to be less than", "minimum", "at least", "no less than",
     "greater than or equal", "shall not be less than",
+)
+_ACTUAL_PHRASES = (
+    "actual", "was", "were", "as of", "at", "reported", "for the period ended",
+    "for the fiscal year ended",
 )
 _INJECTION = re.compile(
     r"ignore (?:all |the )?(?:previous|prior) instructions|"
@@ -50,6 +61,15 @@ _UNCOVERED = {
     "uncovered_ratings": re.compile(r"\brated\b|\brating\b|S&P|Moody'?s|Fitch", re.I),
     "uncovered_events": re.compile(r"going concern|substantial doubt|event of default|payment default|\bwaiver\b|\bbreach\b", re.I),
 }
+
+
+def _phrase_pattern(phrases) -> re.Pattern:
+    ordered = sorted(phrases, key=len, reverse=True)
+    return re.compile(r"\b(?:" + "|".join(re.escape(p) for p in ordered) + r")\b", re.I)
+
+
+_LIMIT_RE = _phrase_pattern(_MAX_PHRASES + _MIN_PHRASES)
+_ACTUAL_RE = _phrase_pattern(_ACTUAL_PHRASES)
 
 
 def _load_passages(run: Path) -> list[dict]:
@@ -73,18 +93,18 @@ def _text(passage: dict) -> str:
 
 def _is_prior(passage: dict) -> bool:
     """T05 passages carry `filing: latest|prior` (F6 ruling)."""
-    return passage.get("filing") == "prior"
+    return passage is not None and passage.get("filing") == "prior"
 
 
-def _expected_numbers(row: dict) -> list[Decimal]:
-    """Every JSON number of the row's s.4.3 numeric fields, exactly as printed (no scaling)."""
-    out = []
+def _missing_number(row: dict, allowed: list[Decimal]) -> str | None:
+    """The first numeric field whose printed value is not in the quote, as written in rows.json."""
     for field in _NUMERIC_FIELDS.get(row["kind"], ()):
         value = row.get(field)
         if value is None:
             continue
-        out.extend(common.numbers_in(str(value)))
-    return out
+        if any(number not in allowed for number in common.numbers_in(str(value))):
+            return str(value)
+    return None
 
 
 def _direction(quote: str) -> str | None:
@@ -99,25 +119,60 @@ def _direction(quote: str) -> str | None:
     return None
 
 
+def _number_after(text: str, pattern: re.Pattern, value: Decimal) -> bool:
+    """True when the first number after a phrase is ``value`` within the 60-character window."""
+    for match in pattern.finditer(text):
+        tail = text[match.end():]
+        first = re.search(r"\d", tail)
+        if first is None or first.start() > _WINDOW:
+            continue
+        numbers = common.numbers_in(tail)
+        if numbers and numbers[0] == value:
+            return True
+    return False
+
+
+def _adjacency(row: dict, quote: str) -> str | None:
+    """Keep level and reported distinguishable when a quote prints both numbers."""
+    if row["kind"] != "covenant":
+        return None
+    level, reported = row.get("level"), row.get("reported")
+    if level is None or reported is None:
+        return None
+    level_value, reported_value = Decimal(str(level)), Decimal(str(reported))
+    reported_quote = common.norm_space(row.get("reported_quote") or "")
+    if reported_quote:
+        if not _number_after(quote, _LIMIT_RE, level_value):
+            return LEVEL_ADJ
+        if not _number_after(reported_quote, _ACTUAL_RE, reported_value):
+            return REPORTED_ADJ
+    elif _LIMIT_RE.search(quote) and _ACTUAL_RE.search(quote):
+        if not _number_after(quote, _LIMIT_RE, level_value):
+            return LEVEL_ADJ
+        if not _number_after(quote, _ACTUAL_RE, reported_value):
+            return REPORTED_ADJ
+    return None
+
+
 def _quoted_numbers(row: dict, passages: list[dict]) -> tuple[list[Decimal], str | None]:
     primary = _find_passage(passages, row.get("passage_id"))
     if primary is None:
-        return [], "passage not found"
+        return [], QUOTE_NOT_FOUND
     quote = common.norm_space(row.get("quote") or "")
     if not quote or quote not in _text(primary):
-        return [], "quote not in passage"
+        return [], QUOTE_NOT_FOUND
     if _INJECTION.search(quote):
-        return [], "injection in quote"
+        return [], INJECTION
     allowed = common.numbers_in(quote)
     if row.get("reported_quote"):
-        passage = _find_passage(passages, row.get("reported_passage_id", row.get("passage_id")))
+        passage = _find_passage(passages, row.get("reported_passage_id"))
         if passage is None:
-            return [], "reported passage not found"
+            return [], QUOTE_NOT_FOUND
         reported = common.norm_space(row["reported_quote"])
         if not reported or reported not in _text(passage):
-            return [], "reported quote not in passage"
+            return [], QUOTE_NOT_FOUND
         if _INJECTION.search(reported):
-            return [], "injection in reported quote"
+            return [], INJECTION
         allowed += common.numbers_in(reported)
     return allowed, None
 
@@ -135,18 +190,36 @@ def _check_row(row: dict, passages: list[dict], risk_count: int) -> str | None:
     allowed, reason = _quoted_numbers(row, passages)
     if reason is not None:
         return reason
-    if any(number not in allowed for number in _expected_numbers(row)):
-        return "number not in quote"
+    missing = _missing_number(row, allowed)
+    if missing is not None:
+        return f"number not in quote: {missing}"
     quote = common.norm_space(row["quote"])
-    if kind == "covenant" and _direction(quote) != row["type"]:
-        return "covenant type not stated in quote"
+    if kind == "covenant":
+        if _direction(quote) != row["type"]:
+            return TYPE_MISMATCH
+        reason = _adjacency(row, quote)
+        if reason is not None:
+            return reason
     if kind == "rating":
         grade = common.norm_space(row["grade"])
         if scale.notch(row["agency"], grade) is None and not scale.is_default(grade):
-            return "grade not on rating scale"
+            return f"invalid grade for {row['agency']}"
         if grade.lower() not in quote.lower():
-            return "grade not in quote"
+            return QUOTE_NOT_FOUND
     return None
+
+
+def _kept_row(row: dict, index: int) -> dict:
+    """Project onto the fields listed for the kind; unknown keys are ignored."""
+    keys = {"passage_id", "kind", "quote"} | rows_schema.field_names(row["kind"])
+    if row["kind"] in _QUOTED_KINDS:
+        keys |= {"reported_passage_id", "reported_quote"}
+    kept = {key: row[key] for key in keys if key in row}
+    default = rows_schema.default(row["kind"], "unit")
+    if default is not None and "unit" not in kept:
+        kept["unit"] = default
+    kept["id"] = f"R{index}"
+    return kept
 
 
 def _uncovered(passages: list[dict], kept: list[dict]) -> dict:
@@ -162,7 +235,7 @@ def _uncovered(passages: list[dict], kept: list[dict]) -> dict:
                     passage_id == pid and (quoted in sentence or sentence in quoted)
                     for pid, quoted in covered
                 ):
-                    out[name].append({"passage_id": passage_id, "quote": sentence[:400]})
+                    out[name].append({"passage_id": passage_id, "sentence": sentence[:400]})
     return out
 
 
@@ -185,10 +258,6 @@ def main(project: Path) -> int:
     if reason is not None:
         common.fail(run, "check", reason, datetime.now(timezone.utc))
         return 1
-    rows_path = run / "rows.json"
-    if not rows_path.is_file():
-        common.fail(run, "check", "missing rows.json", datetime.now(timezone.utc))
-        return 1
     checked_path = run / "checked.json"
     previous = None
     if checked_path.is_file():
@@ -203,18 +272,18 @@ def main(project: Path) -> int:
         print(ROUND_CAP)
         return 2
 
-    rows, reason = _rows_from(rows_path)
+    rows, reason = _rows_from(run / "rows.json")
     if reason is not None:
         common.fail(run, "check", reason, datetime.now(timezone.utc))
         return 1
     passages = _load_passages(run)
     kept, set_aside, risk_count = [], [], 0
     for row in rows:
-        reason = _check_row(row, passages, risk_count) if isinstance(row, dict) else "row is not an object"
+        reason = _check_row(row, passages, risk_count) if isinstance(row, dict) else "unknown kind"
         if reason is None:
             if row.get("kind") == "risk":
                 risk_count += 1
-            kept.append({**row, "id": f"R{len(kept) + 1}"})
+            kept.append(_kept_row(row, len(kept) + 1))
         else:
             set_aside.append({
                 "rows_json_row": row,
