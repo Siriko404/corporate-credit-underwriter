@@ -42,8 +42,8 @@ class _FakeInfer:
         self.error = error
         self.calls = []
 
-    def grade(self, facts, meta, model_dir):
-        self.calls.append((facts, meta, model_dir))
+    def grade(self, facts, meta, model_dir, env=None):
+        self.calls.append((facts, meta, model_dir, env))
         if self.error is not None:
             raise self.error
         return self.result
@@ -65,6 +65,19 @@ MODELED_RESULTS = [
     ("not graded", {"state": "not graded", "missing": ["interest_expense"]}),
     ("not available", None),
 ]
+
+
+class EnvPassedTest(unittest.TestCase):
+    def test_env_passed(self):
+        infer = _FakeInfer({"state": "not used"})
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"CREDIT_REVIEW_MODEL_DIR": tmp, "CREDIT_REVIEW_PRICE_DIR": "/x"}
+            got = model_gate.grades({}, {}, env, importer=_importer(infer))
+        self.assertEqual(got["state"], "not used")
+        self.assertEqual(len(infer.calls), 1)
+        passed_env = infer.calls[0][3]
+        self.assertEqual(passed_env["CREDIT_REVIEW_PRICE_DIR"], "/x")
+        self.assertIs(passed_env, env)
 
 
 class NotAvailableTest(unittest.TestCase):

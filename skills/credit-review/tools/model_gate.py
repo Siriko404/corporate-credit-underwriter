@@ -172,7 +172,7 @@ def grades(facts: dict, meta: dict, env: dict, importer=importlib.import_module)
     if not callable(grade_fn):
         return _not_available()
     try:
-        result = grade_fn(facts, meta, model_dir)
+        result = grade_fn(facts, meta, model_dir, env)
         if not isinstance(result, dict):
             raise TypeError
         return _dispatch(result, meta)
