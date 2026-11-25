@@ -1,5 +1,6 @@
 """Tests for the R1 rating-labels runner: synthetic archives, headers and CRSP links."""
 import csv
+import gzip
 import os
 import subprocess
 import sys
@@ -21,7 +22,7 @@ for _part in ("src", "skills/credit-review/tools"):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from crmodel import r1_labels, split
+from crmodel import ratings_parser, r1_labels, split
 from tests.model.synth import ratings_xml
 
 _HDR = [
@@ -421,6 +422,138 @@ class R1LabelsTest(unittest.TestCase):
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(proc.returncode, 3, proc.stderr)
         self.assertEqual([r["grade"] for r in self._labels()], ["BBB+"])
+
+
+class R1LecturePortTest(unittest.TestCase):
+    """Lecture-shaped archives: member selection, COLUMNS, stage counts, LEI reporting."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.archives = self.root / "archives"
+        self.archives.mkdir()
+        self.header = self.root / "headers.csv"
+        self.out = self.root / "out"
+
+    def _zip(self, filename, members):
+        path = self.archives / filename
+        with zipfile.ZipFile(str(path), "w") as zf:
+            for name, payload in members:
+                zf.writestr(name, payload)
+        return path
+
+    def _counts(self):
+        import json
+        return json.loads((self.out / "counts.json").read_text(encoding="utf-8"))
+
+    def _stage(self, stage, *extra):
+        argv = ["--archives", str(self.archives), "--lm-header", str(self.header),
+                "--out", str(self.out), "--stage", stage, *extra]
+        return r1_labels.main(argv)
+
+    def _lm_header(self, rows):
+        fields = [
+            "cd_central_index_key", "cd_company_conformed_name", "filing_date",
+            "fv_form_type", "g_conformed_period_of_report",
+            "fc_former_conformed_name_1", "cd_standard_industrial_classification",
+            "cd_state_of_incorporation", "ba_state", "cd_fiscal_year_end",
+        ]
+        _write_csv(self.header, fields, rows)
+
+    def _lm_row(self, cik, name, **over):
+        row = {
+            "cd_central_index_key": cik, "cd_company_conformed_name": name,
+            "filing_date": "2020-03-01", "fv_form_type": "10-K",
+            "g_conformed_period_of_report": "2020-12-31",
+            "fc_former_conformed_name_1": "",
+            "cd_standard_industrial_classification": "7370",
+            "cd_state_of_incorporation": "DE", "ba_state": "CA",
+            "cd_fiscal_year_end": "1231",
+        }
+        row.update(over)
+        return row
+
+    def test_fv_form_type_header_produces_labels(self):
+        self._zip("SP-Corporate-2026-11-01.zip", [
+            ("SP-NAME-X--OBLIGOR.xml", ratings_xml("S&P", [
+                _rating("A", "ALPHA MFG CORP", "BBB+", "2020-01-15", "S&P",
+                        cik="1000000001")])),
+        ])
+        self._lm_header([self._lm_row("1000000001", "ALPHA MFG CORP")])
+        header_cols = self.header.read_text(encoding="utf-8").splitlines()[0].split(",")
+        self.assertNotIn("form", header_cols)
+        parsed = r1_labels.load_headers(self.header)
+        self.assertEqual([row["form"] for row in parsed], ["10-K"])
+        ccm = self.root / "ccm.parquet"
+        stock = self.root / "stocknames.parquet"
+        _write_parquet(ccm, _CCM, [])
+        _write_parquet(stock, _STOCK, [{"permno": 90001, "namedt": "2019-01-01",
+                                        "nameenddt": "", "comnam": "ALPHA MFG CORP"}])
+        self.assertEqual(self._stage("all", "--ccm", str(ccm), "--stocknames", str(stock)), 3)
+        with (self.out / "labels.csv").open(newline="", encoding="utf-8") as fh:
+            labels = list(csv.DictReader(fh))
+        self.assertEqual(len(labels), 1)
+        self.assertEqual(labels[0]["agency"], "S&P")
+
+    def test_parse_stage_events_csv_and_counts(self):
+        one = lambda oid, agency, rt="": ratings_xml(agency, [
+            _rating(oid, "FIRM " + oid, "BBB+", "2020-01-15", agency, rating_type=rt)
+            if rt else _rating(oid, "FIRM " + oid, "BBB+", "2020-01-15", agency)])
+        self._zip("SP-Corporate-2026-11-01.zip", [
+            ("SP-NAME-X--OBLIGOR.xml", one("SP1", "S&P")),
+            ("SP-NAME-X--ISSUER.xml", one("SP2", "S&P")),
+        ])
+        self._zip("SP-Financial-2026-11-01.zip", [
+            ("SP-NAME-Y--OBLIGOR.xml", one("SP3", "S&P")),
+        ])
+        self._zip("Fitch_Ratings-2026-11-01.zip", [
+            ("Fitch_Ratings-Corporate-No_Issuer_Group-NRSRO-1.xml",
+             one("FT1", "Fitch")),
+            ("Fitch_Ratings-RMBS-No_Issuer_Group-NRSRO-1.xml", one("FT2", "Fitch")),
+        ])
+        self._zip("xbrl100-obligor-2026-10-13.zip", [
+            ("Moodys-NRSRO-1-Obligor-1.xml", one("MD1", "Moody's")),
+        ])
+        self.assertEqual(self._stage("parse"), 0)
+        with gzip.open(self.out / "events.csv.gz", "rt", newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(list(rows[0]), ratings_parser.COLUMNS)
+        self.assertEqual([row["obligor_id"] for row in rows], ["SP1", "SP3", "FT1", "MD1"])
+        counts = self._counts()
+        self.assertEqual(counts["events"], {"S&P": 2, "Fitch": 1, "Moody's": 1})
+        self.assertIn("seconds", counts)
+        self.assertIn("parse", counts["seconds"])
+
+    def test_link_stage_counts_and_no_lei_source(self):
+        self._zip("SP-Corporate-2026-11-01.zip", [
+            ("SP-NAME-X--OBLIGOR.xml", ratings_xml("S&P", [
+                _rating("A", "ALPHA MFG CORP", "BBB+", "2020-01-15", "S&P")])),
+        ])
+        self._zip("Fitch_Ratings-2026-11-01.zip", [
+            ("Fitch_Ratings-Corporate-1.xml", ratings_xml("Fitch", [
+                _rating("F1", "ALPHA MFG CORP", "BBB+", "2020-01-15", "Fitch")])),
+        ])
+        self._zip("xbrl100-obligor-2026-10-13.zip", [
+            ("Moodys-NRSRO-1.xml", ratings_xml("Moody's", [
+                _rating("MD1", "ALPHA MFG CORP", "Baa1", "2020-01-15", "Moody's")])),
+        ])
+        self._lm_header([
+            self._lm_row("1000000001", "ALPHA MFG CORP"),
+            self._lm_row("1000000002", "BETA GROUP INC", ba_state="ON", fv_form_type="10-K/A"),
+        ])
+        self.assertEqual(self._stage("parse"), 0)
+        self.assertEqual(self._stage("link"), 0)
+        self.assertTrue((self.out / "sp_links.csv").is_file())
+        counts = self._counts()
+        self.assertEqual(counts["lm_headers_rows"], 2)
+        links = counts["links"]
+        self.assertEqual(links["S&P"]["obligors"], 1)
+        self.assertEqual(links["S&P"]["exact"], 1)
+        for agency in ("Moody's", "Fitch"):
+            self.assertEqual(links[agency]["lei_source"], "no LEI source")
+            self.assertIn("match_rate", links[agency])
+            self.assertEqual(links[agency]["obligors"], 1)
 
 
 if __name__ == "__main__":

@@ -5,9 +5,11 @@ import argparse
 import collections
 import csv
 import datetime as dt
+import gzip
 import json
 import re
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -18,7 +20,7 @@ except ImportError:
     pa = None
     pq = None
 
-from . import build_panel, link_obligors, ratings_parser, split
+from . import build_panel, link_obligors, lm_headers, ratings_parser, split
 
 _LABEL = {"sp": "S&P", "moody": "Moody's", "fitch": "Fitch"}
 _FORM_10K = "10-K"
@@ -34,7 +36,7 @@ _HEADER_COLS = {
     "filed": ("filing_date", "filed", "filingdate"),
     "fy": ("fiscal_year", "fy"),
     "sic": ("cd_standard_industrial_classification", "sic", "siccd"),
-    "form": ("form", "form_type", "FORM"),
+    "form": ("fv_form_type", "form", "form_type", "FORM"),
 }
 
 
@@ -404,9 +406,86 @@ def _write_labels(path, labels):
                 "cik", "filing_date", "fiscal_year", "agency", "notch", "grade")])
 
 
+def _link_agencies(events, headers, out):
+    """Link every agency: LEI first (no LM source -> report), then exact/loose names."""
+    report = {}
+    sp_rows = []
+    for agency in ("S&P", "Moody's", "Fitch"):
+        subset = [row for row in events if row.get("agency") == agency]
+        rows, stats = link_obligors.link_full(
+            subset, headers, agency=agency, series_filter=(agency == "S&P"))
+        _, lei_info = link_obligors.link_lei(subset, {"lm_headers": headers})
+        note = "no LEI source" if lei_info["source"] == "none" else ""
+        total = stats.get("obligors", 0)
+        named = stats.get("exact", 0) + stats.get("loose", 0) + stats.get("dated", 0)
+        report[agency] = {
+            "obligors": total,
+            "exact": stats.get("exact", 0),
+            "loose": stats.get("loose", 0),
+            "ambiguous": stats.get("ambiguous", 0),
+            "us": stats.get("us", 0),
+            "linked_non_us": stats.get("linked_non_us", 0),
+            "lei_source": note or "available",
+            "lei_note": note,
+            "lei_linked": lei_info["matched"],
+            "lei_match_rate": round(lei_info["matched"] / total, 6) if total else 0.0,
+            "name_linked": named,
+            "match_rate": round(named / total, 6) if total else 0.0,
+        }
+        if agency == "S&P":
+            sp_rows = rows
+    link_obligors.write_links(out / "sp_links.csv", sp_rows)
+    return report
+
+
 def _run(args):
-    ratings = parse_archives(args.archives)
+    stage = getattr(args, "stage", "all")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    counts = {}
+    seconds = {}
+
+    if stage in ("parse", "all"):
+        start = time.monotonic()
+        counts["events"] = dict(sorted(
+            ratings_parser.parse_archives(args.archives, out).items()))
+        seconds["parse"] = round(time.monotonic() - start, 3)
+    else:
+        seconds["parse"] = 0.0
+
+    if stage == "parse":
+        counts["seconds"] = seconds
+        _write_json(out / "counts.json", counts)
+        return 0
+
+    if not args.lm_header:
+        raise InputError("--lm-header is required for stage %s" % stage)
     headers = load_headers(args.lm_header)
+    reduced = lm_headers.load(args.lm_header)
+
+    if stage in ("link", "all"):
+        start = time.monotonic()
+        events = list(ratings_parser.read_events(out / "events.csv.gz"))
+        if "events" not in counts:
+            counts["events"] = dict(sorted(collections.Counter(
+                row["agency"] for row in events).items()))
+        counts["series_events"] = ratings_parser.series_counts(events)
+        counts["series_events_corporate"] = ratings_parser.series_counts(
+            events, corporate_only=True)
+        counts["lm_headers_rows"] = len(reduced)
+        counts["links"] = _link_agencies(events, reduced, out)
+        seconds["link"] = round(time.monotonic() - start, 3)
+    else:
+        seconds["link"] = 0.0
+
+    if stage == "link" or not (args.ccm and args.stocknames):
+        counts["seconds"] = seconds
+        _write_json(out / "counts.json", counts)
+        return 0
+
+    counts["seconds"] = seconds
+    label_start = time.monotonic()
+    ratings = parse_archives(args.archives)
     linked, methods = link_ciks(ratings, headers)
 
     dates_by_cik = collections.defaultdict(list)
@@ -434,11 +513,10 @@ def _run(args):
         "filed": row["filing_date"], "notch": row["notch"],
     } for row in labels]
     lock = choose_split(panel)
-    counts = _counts(ratings, linked, methods, permnos, permno_methods,
-                     labels, lock)
+    counts.update(_counts(ratings, linked, methods, permnos, permno_methods,
+                          labels, lock))
+    counts["seconds"]["labels"] = round(time.monotonic() - label_start, 3)
 
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     _write_json(out / "cik_permno.json", permnos)
     _write_labels(out / "labels.csv", labels)
     _write_json(out / "counts.json", counts)
@@ -451,11 +529,12 @@ def _run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="R1 rating labels runner")
     parser.add_argument("--archives", required=True)
-    parser.add_argument("--lm-header", required=True)
-    parser.add_argument("--ccm", required=True)
-    parser.add_argument("--stocknames", required=True)
+    parser.add_argument("--lm-header")
+    parser.add_argument("--ccm")
+    parser.add_argument("--stocknames")
     parser.add_argument("--compustat")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--stage", choices=("parse", "link", "all"), default="all")
     args = parser.parse_args(argv)
     errors = (InputError, OSError, ValueError, KeyError, zipfile.BadZipFile, csv.Error)
     if pa is not None:

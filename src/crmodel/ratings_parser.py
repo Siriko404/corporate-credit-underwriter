@@ -1,8 +1,12 @@
 """Read agency 17g-7(b) obligor rating histories and keep only the s.6 label series."""
 from __future__ import annotations
 
+import collections
+import csv
+import gzip
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -135,3 +139,111 @@ def parse(xml: bytes, agency: str) -> list[dict]:
         kept = remaining
 
     return [{name: row[name] for name in _FIELDS} for row in kept]
+
+
+COLUMNS = [
+    "agency", "source_file_date", "sec_class", "obligor_name", "obligor_id", "lei", "rating",
+    "action_date", "action_class", "rating_type", "rating_subtype", "rating_term",
+    "outlook", "watch", "issuer_paid", "action_note",
+]
+
+SOURCES = [
+    ("S&P", "SP-Corporate-*.zip", lambda name: name.endswith("OBLIGOR.xml")),
+    ("S&P", "SP-Financial-*.zip", lambda name: name.endswith("OBLIGOR.xml")),
+    ("S&P", "SP-Insurance-*.zip", lambda name: name.endswith("OBLIGOR.xml")),
+    ("Fitch", "Fitch_Ratings-*.zip", lambda name: any(
+        key in name for key in ("-Corporate-", "-Financial-", "-Insurance-"))),
+    ("Moody's", "xbrl100-obligor-*.zip", lambda name: True),
+]
+
+
+def _text(raw):
+    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw or "")
+
+
+def parse_xbrl(agency, file_date, raw):
+    """Yield every obligor-level event in one XBRL document as a lecture COLUMNS row."""
+    text = _text(raw)
+    for obligor in _OBLIGOR.findall(text):
+        name = _unescape(_field(obligor, "OBNAME"))
+        obligor_id = _field(obligor, "OI")
+        lei = _field(obligor, "LEI")
+        sec_class = _field(obligor, "OSC")
+        for rating in _RATING.findall(obligor):
+            yield {
+                "agency": agency,
+                "source_file_date": file_date,
+                "sec_class": sec_class,
+                "obligor_name": name,
+                "obligor_id": obligor_id,
+                "lei": lei,
+                "rating": _field(rating, "R"),
+                "action_date": _field(rating, "RAD"),
+                "action_class": _field(rating, "RAC"),
+                "rating_type": _unescape(_field(rating, "RT")),
+                "rating_subtype": _unescape(_field(rating, "RST")),
+                "rating_term": _unescape(_field(rating, "RTT")),
+                "outlook": _field(rating, "ROL"),
+                "watch": _field(rating, "WST"),
+                "issuer_paid": _field(rating, "IP"),
+                "action_note": _unescape(_field(rating, "OAN")),
+            }
+
+
+def parse_archives(data_dir, out_dir):
+    """Lecture parse_archives: select members, write events.csv.gz, return per-agency counts."""
+    data_dir = Path(data_dir)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table = out_dir / "events.csv.gz"
+    counts = {}
+    with gzip.open(str(table), "wt", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        for agency, pattern, pick in SOURCES:
+            for zpath in sorted(data_dir.glob(pattern)):
+                match = re.search(r"(\d{4}-\d\d-\d\d)", zpath.name)
+                file_date = match.group(1) if match else ""
+                with zipfile.ZipFile(str(zpath)) as archive:
+                    for member in archive.namelist():
+                        if not pick(member):
+                            continue
+                        text = archive.read(member).decode("utf-8", errors="replace")
+                        for row in parse_xbrl(agency, file_date, text):
+                            writer.writerow(row)
+                            counts[agency] = counts.get(agency, 0) + 1
+    return counts
+
+
+def read_events(path):
+    """Stream lecture COLUMNS rows back from an events.csv.gz."""
+    with gzip.open(str(path), "rt", newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            yield row
+
+
+def _series_row(row):
+    return {
+        "sec_class": row.get("sec_class", ""),
+        "rating_type": row.get("rating_type", ""),
+        "rating_subtype": row.get("rating_subtype", ""),
+        "grade": row.get("rating", ""),
+        "rating_term": row.get("rating_term", ""),
+    }
+
+
+def in_series(row):
+    """Our s.6 series rules, applied to a lecture event AFTER parsing."""
+    return _in_series(row.get("agency", ""), _series_row(row))
+
+
+def series_counts(events, corporate_only=False):
+    """Count lecture events per agency and rating_type after applying our series filter."""
+    counts = collections.defaultdict(lambda: collections.Counter())
+    for row in events or []:
+        if not in_series(row):
+            continue
+        if corporate_only and str(row.get("sec_class") or "").strip().casefold() != "corporate":
+            continue
+        counts[row.get("agency", "")][row.get("rating_type", "")] += 1
+    return {agency: dict(sorted(values.items())) for agency, values in counts.items()}
