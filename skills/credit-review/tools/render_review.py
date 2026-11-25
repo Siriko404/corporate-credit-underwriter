@@ -62,6 +62,8 @@ _NUMBER_UNIT = re.compile(
     r"^(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<x>x)?(?:\s+(?P<unit>[A-Za-z]+))?$",
     re.I,
 )
+_NAME_DIGIT = re.compile(r"\d")
+_FORMULA_DIGITS = re.compile(r"\d[\d,.]*")
 
 
 def _decimal(value) -> Decimal | None:
@@ -131,6 +133,20 @@ def _with_suffix(text: str, suffix: str) -> str:
     return f"{head}{suffix} [{marker}"
 
 
+def _name_text(led, text, marker: str) -> str:
+    raw = str(text or "")
+    if not marker or not _NAME_DIGIT.search(raw):
+        return raw
+    return _cited_text(led, raw, marker)
+
+
+def _name_marker(ctx: dict, name: str) -> str:
+    for row in _kept(ctx):
+        if verdict.is_covenant(row) and str(row.get("name") or row.get("id") or "") == name:
+            return _marker(row)
+    return ""
+
+
 def _money_fig(led, value, unit, marker: str, places: int = 1) -> str:
     amount = _decimal(value)
     if amount is None:
@@ -186,7 +202,7 @@ def _facility_rows(ctx: dict, led) -> list[str]:
         marker = _marker(row)
         unit = row.get("unit") or "dollars"
         rows.append(
-            f"| {row.get('name') or _NOT_STATED} | "
+            f"| {_name_text(led, row.get('name') or _NOT_STATED, marker)} | "
             f"{_money_fig(led, row.get('commitment'), unit, marker)} | "
             f"{_money_fig(led, row.get('drawn'), unit, marker)} | "
             f"{_money_fig(led, row.get('availability'), unit, marker)} | "
@@ -242,14 +258,15 @@ def _headroom_fig(led, value, name: str) -> str:
     return led.fig(amount, 2, f"[f:hr:{name}]", "pct")
 
 
-def _binding_line(decision: dict, led) -> str:
+def _binding_line(decision: dict, led, ctx: dict) -> str:
     binding = decision.get("binding")
     if not binding:
         return "binding covenant: none"
     name = str(binding.get("name") or _NOT_STATED)
+    shown_name = _name_text(led, name, _name_marker(ctx, name))
     shown = _headroom_fig(led, binding.get("headroom"), name)
     value, marker = shown.rsplit(" [", 1)
-    return f"binding covenant: {name} (headroom {value}) [{marker}"
+    return f"binding covenant: {shown_name} (headroom {value}) [{marker}"
 
 
 def _covenant_value(row: dict, field: str, led) -> str:
@@ -277,7 +294,7 @@ def _covenant_rows(ctx: dict, led) -> list[str]:
         reason = item.get("reason")
         status = str(reason or ("met" if _decimal(headroom) is not None and _decimal(headroom) >= 0 else "not met (breach)"))
         rows.append(
-            f"| {name} | {row.get('facility') or _NOT_STATED} | "
+            f"| {_name_text(led, name, _marker(row))} | {row.get('facility') or _NOT_STATED} | "
             f"{verdict.direction(row)} | {_covenant_value(row, 'level', led)} | "
             f"{_covenant_value(row, 'reported', led)} | "
             f"{_headroom_fig(led, headroom, name) if headroom is not None else str(reason or _NOT_STATED)} | "
@@ -305,12 +322,13 @@ def _downside_rows(ctx: dict, led) -> list[str]:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "")
+        shown_name = _name_text(led, name, _name_marker(ctx, name))
         falls = item.get("falls") or {}
         cells = [
             _downside_fig(led, falls.get(fall), f"[f:ds:{name}:{fall}]")
             for fall in _FALLS
         ]
-        rows.append(f"| {name} | " + " | ".join(cells) + f" | {item.get('label') or ''} |")
+        rows.append(f"| {shown_name} | " + " | ".join(cells) + f" | {item.get('label') or ''} |")
     return rows
 
 
@@ -609,7 +627,7 @@ def _source(marker: str, ctx: dict) -> str:
         formula = re.sub(r":\d{4}$", "", marker[3:-1])
         if formula.startswith("identity:"):
             return "derived.json; accounting identity residual"
-        return f"derived.json; formula {formula}"
+        return f"derived.json; formula {_FORMULA_DIGITS.sub('', formula)}"
     if marker.startswith("[data:"):
         file_name, _, path = marker[6:-1].partition("#")
         return f"{file_name}; JSON path {path}"
@@ -655,7 +673,7 @@ def render(ctx: dict, led: Ledger) -> str:
     lines.extend(f"- {warning}" for warning in warnings) if warnings else lines.append("- none")
     lines.extend(["", "## 1. Recommendation", ""])
     lines.append(f"verdict: {decision.get('outcome') or 'incomplete (no recommendation)'} (rule line {decision.get('rule_line') or 'n/a'})")
-    lines.append(_binding_line(decision, led))
+    lines.append(_binding_line(decision, led, ctx))
     lines.extend(["", "## 2. Facility & Debt Checks", ""])
     facilities = _facility_rows(ctx, led)
     if not facilities:

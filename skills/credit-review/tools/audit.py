@@ -16,7 +16,7 @@ _MARKER = re.compile(
     r"|\[labelled example\]"
 )
 _NUM = re.compile(
-    r"(?P<open>\()?\s*(?P<sign>-)?\s*\$?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<open>\()?\s*(?P<sign>-(?!\s))?\s*\$?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
     r"(?P<suffix>x|:1|%|to\s+1\.00)?\s*(?P<close>\))?",
     re.I,
 )
@@ -258,14 +258,23 @@ def check(md: str, sources: dict) -> list[str]:
             for i in range(match.start(), match.end()):
                 masked[i] = " "
         masked_text = "".join(masked)
+        for match in common._GRADE_TOKEN.finditer(masked_text):
+            for i in range(match.start(), match.end()):
+                masked[i] = " "
+        masked_text = "".join(masked)
         tokens = [
-            (m.group(0).strip(), m.start("num"), m.end("num"))
+            (m.group(0).strip(), m.start("num"), m.end("num"),
+             bool(m.group("sign")), bool(m.group("open") and m.group("close")))
             for m in _NUM.finditer(masked_text)
         ]
-        for index, (raw, start, end) in enumerate(tokens):
+        for index, (raw, start, end, sign, paren) in enumerate(tokens):
             next_start = tokens[index + 1][1] if index + 1 < len(tokens) else len(line)
             gap = [mk for mk in marker_spans if end <= mk[1] < next_start]
             shown = common.numbers_in(raw)[0]
+            if paren and not sign:
+                close_at = line.find(")", end)
+                if close_at != -1 and any(end <= mk[1] <= close_at for mk in marker_spans):
+                    shown = abs(shown)
             if not gap:
                 problems.append(f"uncited number {raw!r}")
             elif len(gap) > 1:

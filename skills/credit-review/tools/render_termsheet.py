@@ -16,6 +16,8 @@ from render_review import (
     _kept,
     _marker,
     _money_fig,
+    _name_marker,
+    _name_text,
     _next_year,
     _rate_text_fig,
 )
@@ -28,7 +30,7 @@ def _facility_bullets(ctx: dict, led) -> list[str]:
         marker = _marker(row)
         unit = row.get("unit") or "dollars"
         lines.append(
-            f"- {row.get('name') or _NOT_STATED}: commitment "
+            f"- {_name_text(led, row.get('name') or _NOT_STATED, marker)}: commitment "
             f"{_money_fig(led, row.get('commitment'), unit, marker)}; drawn "
             f"{_money_fig(led, row.get('drawn'), unit, marker)}; availability "
             f"{_money_fig(led, row.get('availability'), unit, marker)}; letters of credit "
@@ -49,7 +51,8 @@ def _maturity_bullets(ctx: dict, led) -> list[str]:
                 f"{_money_fig(led, row.get('amount'), row.get('unit'), marker)}"
             )
         elif row.get("kind") == "facility" and row.get("maturity_date"):
-            lines.append(f"- {row.get('name') or _NOT_STATED}: {row['maturity_date']} {marker}")
+            name = _name_text(led, row.get("name") or _NOT_STATED, marker)
+            lines.append(f"- {name}: {row['maturity_date']} {marker}")
     return lines
 
 
@@ -75,7 +78,7 @@ def _covenant_bullets(ctx: dict, led) -> list[str]:
         item = items.get(name, {})
         headroom = item.get("headroom")
         lines.append(
-            f"- {name}: {verdict.direction(row)}; level {_covenant_value(row, 'level', led)}; "
+            f"- {_name_text(led, name, _marker(row))}: {verdict.direction(row)}; level {_covenant_value(row, 'level', led)}; "
             f"reported {_covenant_value(row, 'reported', led)}; headroom "
             f"{_headroom_fig(led, headroom, name) if headroom is not None else str(item.get('reason') or _NOT_STATED)}"
         )
@@ -89,14 +92,18 @@ def _condition_bullets(ctx: dict, led) -> list[str]:
     lines = [
         f"- verdict: {decision.get('outcome') or 'incomplete (no recommendation)'} "
         f"(rule line {decision.get('rule_line') or 'n/a'})",
-        f"- {_binding_line(decision, led)}",
+        f"- {_binding_line(decision, led, ctx)}",
     ]
     if decision.get("outcome") == "renew":
         lines.append("- Conditions: none required by the rule.")
     else:
         for item in decision.get("not_tested") or []:
             if isinstance(item, dict):
-                lines.append(f"- {item.get('name') or _NOT_STATED}: {item.get('reason') or _NOT_STATED}")
+                name = str(item.get("name") or _NOT_STATED)
+                lines.append(
+                    f"- {_name_text(led, name, _name_marker(ctx, name))}: "
+                    f"{item.get('reason') or _NOT_STATED}"
+                )
     return lines
 
 

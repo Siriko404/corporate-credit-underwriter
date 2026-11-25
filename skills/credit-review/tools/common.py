@@ -25,6 +25,7 @@ _NUM_TOKEN = re.compile(
     r"(?P<suffix>x|:1|%|to\s+1\.00)?\s*(?P<close>\))?",
     re.I,
 )
+_GRADE_TOKEN = re.compile(r"\b(?:Aa|A|Baa|Ba|B|Caa|Ca)[1-3]\b", re.I)
 _HASHED_OUTPUTS = ("facts.json", "passages.json")
 _INPUT_CHANGED = "input changed after FETCH"
 RATING_WORDS = ("rating", "rated", "downgrade", "upgrade", "outlook", "credit watch")

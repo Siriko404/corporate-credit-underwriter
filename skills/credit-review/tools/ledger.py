@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, ROUND_HALF_EVEN
 
+import common
 from common import write_json
 
 _FREE_NUM = re.compile(
@@ -57,5 +58,17 @@ def cited_text(led: Ledger, text, marker: str) -> str:
         led.fig(Decimal(token.replace(",", "")), places, marker, "num")
         return f"{token}{match.group('suffix') or ''} {marker}"
 
-    rendered, count = _FREE_NUM.subn(replace, raw)
-    return rendered if count else f"{raw} {marker}"
+    pieces = []
+    count = 0
+    pos = 0
+    for grade in common._GRADE_TOKEN.finditer(raw):
+        rendered, used = _FREE_NUM.subn(replace, raw[pos:grade.start()])
+        pieces.append(rendered)
+        pieces.append(grade.group(0))
+        count += used
+        pos = grade.end()
+    rendered, used = _FREE_NUM.subn(replace, raw[pos:])
+    pieces.append(rendered)
+    count += used
+    result = "".join(pieces)
+    return result if count else f"{raw} {marker}"
