@@ -69,6 +69,26 @@ class PassageTest(unittest.TestCase):
         self.assertEqual(passage["category"], 2)
         self.assertGreaterEqual(passage["line_end"], passage["line_start"])
 
+    def test_cap_counts_headers(self):
+        keyword = "The company is in compliance with covenants and the leverage ratio."
+        text = keyword + "x" * (7950 - len(keyword))
+        self.assertEqual(len(text), 7950)
+        res = passages.cut([_doc(text)], None, _META)
+        self.assertEqual(len(res["json"]["passages"]), 1)
+        lines = res["md"].split("\n")
+        header, body = lines[0], lines[1]
+        self.assertRegex(header, r"^P1 \| latest \| 10-K ")
+        self.assertIn("[TRUNCATED: omitted lines ", body)
+        self.assertLessEqual(len(header) + 1 + len(body) + 1, 8000)
+
+        pieces = [keyword + "x" * (2000 - len(keyword)) for _ in range(100)]
+        res = passages.cut([_doc(piece) for piece in pieces], None, _META)
+        self.assertGreater(len(res["json"]["passages"]), 0)
+        self.assertLessEqual(len(res["md"]), 150000)
+        for line in res["md"].split("\n"):
+            if line.startswith("P"):
+                self.assertRegex(line, r"^P\d+ \| latest \| 10-K ")
+
     def test_truncation_marker(self):
         block = ("The company is in compliance with all covenants and the maximum total "
                  "net leverage ratio is 4.75. ") * 200

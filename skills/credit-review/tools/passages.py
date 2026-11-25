@@ -304,14 +304,6 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
                 rows = rows[:max_rows]
                 truncated_text = _render_rows(rows)
                 omitted = (block["line_start"], block["line_end"])
-            if len(truncated_text) > passage_cap:
-                at = _omitted(block, min(len(truncated_text), passage_cap))
-                if omitted is None:
-                    omitted = at
-            if omitted is not None:
-                marker = f"[TRUNCATED: omitted lines {omitted[0]}-{omitted[1]}]"
-                room = max(0, passage_cap - len(marker))
-                truncated_text = truncated_text[:room].rstrip() + marker
             prepared.append({
                 "order": len(prepared),
                 "filing": filing,
@@ -320,16 +312,26 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
                 "line_end": block["line_end"],
                 "text": truncated_text,
                 "omitted": omitted,
+                "block": block,
                 **stamp,
             })
 
     prepared.sort(key=lambda item: (item["category"], item["order"]))
     md = ""
-    for item in prepared:
-        pid = f"P{len(result['passages']) + 1}"
+    for index, item in enumerate(prepared):
+        pid = f"P{index + 1}"
         header = (f"{pid} | {item['filing']} | 10-K {item['accn']} filed {item['filed']} "
                   f"| lines {item['line_start']}-{item['line_end']}")
-        part = header + "\n" + item["text"] + "\n"
+        room = passage_cap - len(header) - 2
+        text = item["text"]
+        omitted = item["omitted"]
+        if omitted is None and len(text) > room:
+            omitted = _omitted(item["block"], min(len(text), max(0, room)))
+        if omitted is not None:
+            marker = f"[TRUNCATED: omitted lines {omitted[0]}-{omitted[1]}]"
+            inner = max(0, room - len(marker))
+            text = text[:inner].rstrip() + marker
+        part = header + "\n" + text + "\n"
         if len(md) + len(part) > total_cap:
             break
         md += part
@@ -342,12 +344,12 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
             "line_start": item["line_start"],
             "line_end": item["line_end"],
             "category": item["category"],
-            "text": item["text"],
+            "text": text,
         })
-        if item["omitted"]:
+        if omitted:
             result["cut"].append({
                 "id": pid,
-                "omitted_start": item["omitted"][0],
-                "omitted_end": item["omitted"][1],
+                "omitted_start": omitted[0],
+                "omitted_end": omitted[1],
             })
     return {"md": md, "json": result}
