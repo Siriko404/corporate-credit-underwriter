@@ -137,7 +137,13 @@ def _graded_lines(result: dict, grades: list[dict]) -> list[str]:
 
 def _graded(result: dict, meta: dict) -> dict:
     grades = _normalize_grades(result.get("grades"))
-    return _result("graded", _graded_lines(result, grades), grades)
+    canonical = result.get("lines")
+    lines = (
+        [str(line) for line in canonical]
+        if isinstance(canonical, list) and canonical
+        else _graded_lines(result, grades)
+    )
+    return _result("graded", lines, grades)
 
 
 def _dispatch(result: dict, meta: dict) -> dict:
