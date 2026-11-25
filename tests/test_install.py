@@ -1,7 +1,9 @@
+import datetime as real_dt
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -60,8 +62,9 @@ class BackupTest(unittest.TestCase):
             (target / "SKILL.md").write_text("old skill\n", encoding="utf-8")
             rc, out, err = fx.run_main(install.main, ["--agents", "claude", "--skip-model"], home, repo)
             self.assertEqual(rc, 0, out + err)
-            backups = list((repo / ".install-backups").glob("claude-*"))
+            backups = list((target.parent / ".install-backups").glob("claude-*"))
             self.assertEqual(len(backups), 1, backups)
+            self.assertFalse((repo / ".install-backups").exists())
             self.assertEqual((backups[0] / "credit-review" / "SKILL.md").read_text(encoding="utf-8"), "old skill\n")
             self.assertEqual((target / "SKILL.md").read_text(encoding="utf-8"), fx.SKILL_MD)
 
@@ -130,6 +133,104 @@ class CheckTest(unittest.TestCase):
             fx.corrupt_fixture(repo)
             rc, out, err = fx.run_main(install.main, ["--check", "--skip-model"], home, repo)
             self.assertNotEqual(rc, 0)
+            self.assertIn("FAIL", out)
+            self.assertIn("check offline case: FAIL", out)
+            self.assertIn("INSTALL SUMMARY", out)
+
+
+class InstallerAmendmentsTest(unittest.TestCase):
+    MODEL_NOTE = (
+        "model: optional, private project VM only; "
+        "create the venv by hand from src/crmodel/requirements.txt"
+    )
+
+    def test_agents_single_value(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            rc, out, err = fx.run_main(
+                install.main, ["--agents", "claude,codex", "--skip-model"], home, repo
+            )
+            self.assertEqual(rc, 2, out + err)
+
+    def test_invalid_contact_exit2(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            rc, out, err = fx.run_main(
+                install.main, ["--contact", "Your Name <email>", "--skip-model"], home, repo
+            )
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("invalid contact", out)
+
+    def test_model_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            rc, out, err = fx.run_main(install.main, ["--agents", "claude"], home, repo)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn(self.MODEL_NOTE, out)
+            self.assertFalse((repo / ".venv").exists())
+            self.assertFalse((home / ".venv").exists())
+
+            rc, out, err = fx.run_main(
+                install.main, ["--agents", "claude", "--skip-model"], home, repo
+            )
+            self.assertEqual(rc, 0, out + err)
+            self.assertNotIn(self.MODEL_NOTE, out)
+            self.assertFalse((repo / ".venv").exists())
+            self.assertFalse((home / ".venv").exists())
+
+    def test_codex_project_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            project = Path(d) / "project"
+            rc, out, err = fx.run_main(
+                install.main,
+                ["--project", str(project), "--agents", "codex", "--skip-model"],
+                home,
+                repo,
+            )
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("codex has no project-level skills folder", out)
+
+    def test_backup_utc_collision(self):
+        real_datetime = real_dt.datetime
+
+        def frozen_now(tz=None):
+            if tz is None:
+                return real_datetime(2026, 3, 1, 7, 30, 45)
+            return real_datetime(2026, 3, 1, 12, 30, 45, tzinfo=tz)
+
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            target = home / ".claude" / "skills" / "credit-review"
+            target.mkdir(parents=True)
+            with mock.patch.object(install.dt, "datetime") as fake_dt:
+                fake_dt.now.side_effect = frozen_now
+                (target / "SKILL.md").write_text("old one\n", encoding="utf-8")
+                rc, out, err = fx.run_main(
+                    install.main, ["--agents", "claude", "--skip-model"], home, repo
+                )
+                self.assertEqual(rc, 0, out + err)
+                (target / "SKILL.md").write_text("old two\n", encoding="utf-8")
+                rc, out, err = fx.run_main(
+                    install.main, ["--agents", "claude", "--skip-model"], home, repo
+                )
+                self.assertEqual(rc, 0, out + err)
+
+            names = sorted(p.name for p in (target.parent / ".install-backups").glob("claude-*"))
+            self.assertEqual(names, ["claude-20260301-123045", "claude-20260301-123045-2"])
+            self.assertFalse((repo / ".install-backups").exists())
+
+    def test_subprocess_timeout(self):
+        slow_tool = "import time\ntime.sleep(3)\n"
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            for step in ("fetch", "check", "finish"):
+                (repo / "skills" / "credit-review" / "tools" / f"{step}.py").write_text(
+                    slow_tool, encoding="utf-8"
+                )
+            with mock.patch.object(install, "SUBPROCESS_TIMEOUT", 1, create=True):
+                rc, out, err = fx.run_main(install.main, ["--check", "--skip-model"], home, repo)
+            self.assertEqual(rc, 1, out + err)
             self.assertIn("FAIL", out)
             self.assertIn("check offline case: FAIL", out)
             self.assertIn("INSTALL SUMMARY", out)

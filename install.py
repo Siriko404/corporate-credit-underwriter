@@ -23,33 +23,34 @@ import sec
 
 SKILL_NAME = "credit-review"
 AGENT_NAMES = ("claude", "opencode", "codex")
-_MODEL_REQ = Path("src") / "crmodel" / "requirements.txt"
+SUBPROCESS_TIMEOUT = 600
+MODEL_NOTE = (
+    "model: optional, private project VM only; "
+    "create the venv by hand from src/crmodel/requirements.txt"
+)
 
 
 def run_capture(command, cwd=None, env=None):
     child = os.environ.copy()
     child.update(env or {})
-    proc = subprocess.run(command, cwd=cwd, env=child, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(
+            command, cwd=cwd, env=child, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT
+        )
+    except subprocess.TimeoutExpired:
+        return 1, f"timeout after {SUBPROCESS_TIMEOUT}s"
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
 def select_agents(value, which):
     note = ""
     if value:
-        names = []
-        for part in value.split(","):
-            name = part.strip().lower()
-            if not name:
-                continue
-            if name == "all":
-                names.extend(AGENT_NAMES)
-            elif name in AGENT_NAMES:
-                names.append(name)
-            else:
-                raise ValueError(f"unknown agent '{name}'; use claude, opencode, codex, or all")
-        unique = list(dict.fromkeys(names))
-        if unique:
-            return unique, note
+        name = value.strip().lower()
+        if name == "all":
+            return list(AGENT_NAMES), note
+        if name in AGENT_NAMES:
+            return [name], note
+        raise ValueError(f"unknown agent '{value}'; use claude, opencode, codex, or all")
     found = [name for name in AGENT_NAMES if which(name)]
     if found:
         return found, note
@@ -108,12 +109,12 @@ def same_skill(source, target):
     return all((source / rel).read_bytes() == (target / rel).read_bytes() for rel in source_files)
 
 
-def backup_skill(repo, agent, target):
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = repo / ".install-backups" / f"{agent}-{stamp}"
-    number = 1
+def backup_skill(target, agent):
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    base = target.parent / ".install-backups" / f"{agent}-{stamp}"
+    number = 2
     while base.exists():
-        base = repo / ".install-backups" / f"{agent}-{stamp}-{number}"
+        base = target.parent / ".install-backups" / f"{agent}-{stamp}-{number}"
         number += 1
     base.mkdir(parents=True)
     shutil.move(str(target), str(base / SKILL_NAME))
@@ -126,7 +127,7 @@ def install_skill(source, target, repo, agent):
     if target.exists():
         if same_skill(source, target):
             return f"{target} (already installed)"
-        backup = backup_skill(repo, agent, target)
+        backup = backup_skill(target, agent)
         status = f"{target} (replaced; old folder in {backup})"
     else:
         status = f"{target} (installed)"
@@ -223,12 +224,6 @@ def check_offline_pipeline(repo, env=None):
     return True, ""
 
 
-def install_model(repo):
-    if not (repo / _MODEL_REQ).is_file():
-        return True, "skipped (no model requirements)"
-    return True, "skipped (owner machine only)"
-
-
 def print_summary(repo, skill_lines, model_line, checks, env, home, uninstalled=None, kept=None):
     print("")
     print("INSTALL SUMMARY")
@@ -250,7 +245,7 @@ def print_summary(repo, skill_lines, model_line, checks, env, home, uninstalled=
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Install the credit-review skill.")
-    parser.add_argument("--agents", help="claude, opencode, codex, or all (comma list)")
+    parser.add_argument("--agents", help="one of claude, opencode, codex, or all")
     parser.add_argument("--project", type=Path, help="install into this project folder instead of the home folder")
     parser.add_argument("--skip-model", action="store_true", help="do not set up the optional model environment")
     parser.add_argument("--contact", help="SEC contact: full name and email address")
@@ -274,6 +269,14 @@ def main(argv, home: Path, env: dict, which=shutil.which) -> int:
     if note:
         print(note)
 
+    if project is not None and args.agents == "codex":
+        print("codex has no project-level skills folder")
+        print_summary(repo, [], "not attempted", [], env, home)
+        return 2
+
+    if project is not None:
+        agents = [agent for agent in agents if agent != "codex"]
+
     if args.uninstall:
         removed, kept = uninstall_skills(agents, home, project)
         print_summary(repo, [], "left alone (--uninstall)", [], env, home, uninstalled=removed, kept=kept)
@@ -292,8 +295,8 @@ def main(argv, home: Path, env: dict, which=shutil.which) -> int:
     if args.contact is not None:
         try:
             write_contact(home, args.contact)
-        except ValueError as error:
-            print(f"contact: FAILED ({error})")
+        except ValueError:
+            print("invalid contact")
             print_summary(repo, skill_lines, "not attempted", [], env, home)
             return 2
         except OSError as error:
@@ -302,11 +305,11 @@ def main(argv, home: Path, env: dict, which=shutil.which) -> int:
         else:
             print("contact: written (value not shown)")
 
-    if args.skip_model or sys.version_info < (3, 12):
-        model_line = "skipped (--skip-model)" if args.skip_model else "skipped (Python older than 3.12)"
+    if args.skip_model:
+        model_line = "skipped (--skip-model)"
     else:
-        model_ok, model_line = install_model(repo)
-        ok = ok and model_ok
+        print(MODEL_NOTE)
+        model_line = "optional (create the venv by hand)"
 
     if args.check:
         for name, result in (
