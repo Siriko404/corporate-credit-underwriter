@@ -71,6 +71,42 @@ class PricingEdgesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._rated({"deposits": "-10M"})
 
+    def test_model_grade_worst_passing(self):
+        grades = [
+            {"agency": "S&P", "grade": "A", "passed": True},
+            {"agency": "S&P", "grade": "BB", "passed": True},
+            {"agency": "S&P", "grade": "CCC", "passed": False},
+        ]
+        result = pricing.price([_pricing.facility()], grades, {}, self.data)
+        self.assertEqual(result["grade"], "BB")
+        self.assertEqual(result["grade_label"], "model grade (approximation to agency default table)")
+        self.assertEqual(result["category"], "BB")
+        self.assertRate(result["pd"], "0.02")
+
+    def test_model_grade_moody(self):
+        grades = [
+            {"agency": "Moody's", "grade": "Baa2", "passed": True},
+            {"agency": "S&P", "grade": "CCC", "passed": False},
+        ]
+        result = pricing.price([_pricing.facility()], grades, {}, self.data)
+        self.assertEqual(result["grade"], "Baa2")
+        self.assertEqual(result["category"], "BBB")
+        self.assertRate(result["pd"], "0.004")
+
+    def test_moody_issuer_grade(self):
+        result = self._price([_pricing.facility(), _pricing.rating("Baa2", agency="Moody's")])
+        self.assertEqual(result["category"], "BBB")
+        self.assertRate(result["pd"], "0.004")
+        self.assertEqual(result["grade_label"], "10-K stated rating")
+
+    def test_unparseable_grade(self):
+        with self.assertRaises(ValueError):
+            self._price([_pricing.facility()], {"grade": "XYZ"})
+
+    def test_zero_amount(self):
+        result = self._price([_pricing.facility()], {"amount": "0"})
+        self.assertIn("not computed (no amount)", result["messages"])
+
     def test_grade_fallback_bbminus(self):
         result = self._price([_pricing.facility()], {"grade": "BB-"})
         self.assertEqual(result["grade"], "BB-")

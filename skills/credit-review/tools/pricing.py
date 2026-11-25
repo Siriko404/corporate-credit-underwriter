@@ -124,7 +124,7 @@ def _current_rate(text, funding_cost: Decimal) -> tuple[Decimal | None, list[str
     return _rate(funding_cost + spread), [_FLOATING_LABEL]
 
 
-def _model_grade(model_grades) -> tuple[str, str] | None:
+def _model_grade(model_grades) -> tuple[int, str, str] | None:
     if not model_grades:
         return None
     best = None
@@ -144,7 +144,7 @@ def _model_grade(model_grades) -> tuple[str, str] | None:
             best = (number, str(grade))
     if best is None:
         return None
-    return best[1], _MODEL_LABEL
+    return best[0], best[1], _MODEL_LABEL
 
 
 def _issuer_grade(kept: list[dict], messages: list[str]) -> tuple[int, str, str] | None:
@@ -200,7 +200,7 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
         result["amount"] = amount_arg
         result["amount_label"] = _USER_LABEL
     else:
-        if facility is None or _usd_value(facility, "commitment") <= 0:
+        if facility is None:
             result["messages"].append("not computed (no amount)")
             return result
         result["amount"] = _usd_value(facility, "commitment")
@@ -209,6 +209,10 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
             result["messages"].append(_FULL_COMMITMENT)
         else:
             result["amount_label"] = str(facility.get("name") or "")
+
+    if result["amount"] <= 0:
+        result["messages"].append("not computed (no amount)")
+        return result
 
     rate_text = facility.get("rate_text") if facility else None
     result["current_rate_text"] = rate_text or None
@@ -226,17 +230,18 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
 
     selected = _model_grade(model_grades)
     if selected is None:
-        issuer = _issuer_grade(kept, result["messages"])
-        if issuer is not None:
-            selected = (issuer[1], issuer[2])
+        selected = _issuer_grade(kept, result["messages"])
     if selected is None and args.get("grade"):
-        selected = (str(args["grade"]), _USER_LABEL)
+        grade = str(args["grade"])
+        number = notch("S&P", grade)
+        if number is None:
+            raise ValueError(f"invalid grade: {grade!r}")
+        selected = (number, grade, _USER_LABEL)
     if selected is None:
         result["messages"].append("not computed (no grade)")
         return result
-    grade, grade_label = selected
-    number = notch("S&P", grade)
-    band = notch_category(number) if number is not None else "unrated"
+    number, grade, grade_label = selected
+    band = notch_category(number)
     result["grade"] = grade
     result["grade_label"] = grade_label
     result["category"] = band or "unrated"
@@ -244,7 +249,11 @@ def price(kept: list[dict], model_grades: list[dict] | None, args: dict, data: d
     if not pd_table.get("filled"):
         result["messages"].append("not computed (PD table not filled)")
         return result
-    pd = _decimal(pd_table["pd"][result["category"]])
+    pd_value = pd_table["pd"].get(result["category"])
+    if pd_value is None:
+        result["messages"].append("not computed (PD table not filled)")
+        return result
+    pd = _decimal(pd_value)
     lgd = _decimal(assumptions["LGD"])
     capital_ratio = _decimal(assumptions["capital_ratio"])
     roe_target = _decimal(assumptions["ROE_target"])
