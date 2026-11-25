@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_FILE = ROOT / "tests" / "fixtures" / "allowed_test_emails.txt"
+CACHE_ALLOWLIST_FILE = ROOT / "tests" / "fixtures" / "allowed_cache_emails.txt"
+CACHE_SUMS_FILE = ROOT / "skills" / "credit-review" / "cache" / "SHA256SUMS"
 
 
 def addr(local, domain):
@@ -29,6 +32,8 @@ ALLOWED_WORD_FILES = (
 RESERVED_DOMAINS = ("example.com", "example.org", "example.net")
 RESERVED_SUFFIXES = (".invalid", ".test")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+SHA256_LINE = re.compile(r"^[0-9a-f]{64}$")
+CACHE_PATH = re.compile(r"^skills/credit-review/cache/[^/]+/[^/]+$")
 PRIVATE_KEY = re.compile("-----BEGIN " + "[A-Z ]{0,30}PRIVATE KEY-----")
 TOKENS = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -64,9 +69,47 @@ def load_allowlist(path=ALLOWLIST_FILE):
     )
 
 
-def email_violations(name, text, allowlist=None):
+def load_cache_allowlist(path=CACHE_ALLOWLIST_FILE):
+    result = set()
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if not text or text.startswith("#") or chr(64) not in text:
+            continue
+        if any(mark in text for mark in "*?[]"):
+            continue
+        result.add(text.lower())
+    return frozenset(result)
+
+
+def load_cache_sums(path=CACHE_SUMS_FILE):
+    sums = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return sums
+    for line in lines:
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not SHA256_LINE.fullmatch(parts[0]):
+            continue
+        sums[parts[1].lstrip("*").lower()] = parts[0].lower()
+    return sums
+
+
+def cache_hash_ok(name, sums, blob_sha):
+    prefix = "skills/credit-review/cache/"
+    if not blob_sha or not name.startswith(prefix) or not CACHE_PATH.fullmatch(name):
+        return False
+    return sums.get(name[len(prefix):]) == blob_sha.lower()
+
+
+def email_violations(name, text, allowlist=None, cache_allowlist=None,
+                     cache_sums=None, blob_sha=None):
     if allowlist is None:
         allowlist = load_allowlist()
+    if cache_allowlist is None:
+        cache_allowlist = load_cache_allowlist()
+    if cache_sums is None:
+        cache_sums = load_cache_sums()
     violations = []
     lower_name = name.lower()
     for match in EMAIL.finditer(text):
@@ -76,6 +119,11 @@ def email_violations(name, text, allowlist=None):
             continue
         if address in allowlist and lower_name.startswith("tests/"):
             continue
+        if address in cache_allowlist:
+            if lower_name == "tests/fixtures/allowed_cache_emails.txt":
+                continue
+            if cache_hash_ok(lower_name, cache_sums, blob_sha):
+                continue
         violations.append("email in " + name)
     return violations
 
@@ -94,6 +142,9 @@ def denylist_hits(name, text, denylist):
 def scan_repo(repo_root, denylist=None):
     violations = []
     needles = load_denylist(denylist)
+    cache_sums = load_cache_sums(
+        Path(repo_root) / "skills" / "credit-review" / "cache" / "SHA256SUMS"
+    )
     output = git(repo_root, "rev-list", "--all", "--objects").decode("utf-8", "replace")
     objects = []
     for line in output.splitlines():
@@ -105,11 +156,12 @@ def scan_repo(repo_root, denylist=None):
         if kind != "blob":
             continue
         data = git(repo_root, "cat-file", "blob", sha)
-        scan_blob(path, data, violations, needles)
+        scan_blob(path, data, violations, needles, cache_sums=cache_sums,
+                  blob_sha=hashlib.sha256(data).hexdigest())
     return sorted(set(violations))
 
 
-def scan_blob(name, data, violations, needles):
+def scan_blob(name, data, violations, needles, cache_sums=None, blob_sha=None):
     lower = name.lower()
     base = lower.rsplit("/", 1)[-1]
 
@@ -140,7 +192,7 @@ def scan_blob(name, data, violations, needles):
         violations.append("private key in " + name)
     if TOKENS.search(text):
         violations.append("token in " + name)
-    violations.extend(email_violations(name, text))
+    violations.extend(email_violations(name, text, cache_sums=cache_sums, blob_sha=blob_sha))
 
     if lower.endswith(DATA_EXTS) and not allowed:
         for word in WORD_HEADERS:
@@ -167,6 +219,114 @@ def unpack_archives(name, data, violations):
     except (OSError, zipfile.BadZipFile, tarfile.TarError):
         violations.append("unreadable archive: " + name)
     return members
+
+
+def cache_address():
+    for line in CACHE_ALLOWLIST_FILE.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if text and not text.startswith("#") and chr(64) in text:
+            return text
+    raise AssertionError("empty cache allowlist")
+
+
+def cache_fixture(root, address, rel="KSS/probe.htm"):
+    path = root / "skills" / "credit-review" / "cache" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "contact: " + address + "\n"
+    path.write_text(text, encoding="utf-8")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    sums = path.parent.parent / "SHA256SUMS"
+    sums.write_text(digest + "  " + rel + "\n", encoding="utf-8")
+    allow = root / "allow.txt"
+    allow.write_text(address + "\n", encoding="utf-8")
+    return path, text, digest
+
+
+class CacheEmailTest(unittest.TestCase):
+    def test_cache_email_allowed_when_hash_matches(self):
+        address = cache_address()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, text, digest = cache_fixture(root, address)
+            name = path.relative_to(root).as_posix()
+            allowed = email_violations(
+                name, text,
+                cache_allowlist=load_cache_allowlist(root / "allow.txt"),
+                cache_sums=load_cache_sums(path.parent.parent / "SHA256SUMS"),
+                blob_sha=digest,
+            )
+            self.assertEqual(allowed, [])
+
+    def test_cache_email_in_non_cache_file_fails(self):
+        address = cache_address()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, text, digest = cache_fixture(root, address)
+            name = "skills/credit-review/tools/probe.py"
+            self.assertEqual(
+                email_violations(
+                    name, text,
+                    cache_allowlist=load_cache_allowlist(root / "allow.txt"),
+                    cache_sums=load_cache_sums(path.parent.parent / "SHA256SUMS"),
+                    blob_sha=digest,
+                ),
+                ["email in " + name],
+            )
+
+    def test_cache_email_hash_mismatch_fails(self):
+        address = cache_address()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, _, _ = cache_fixture(root, address)
+            path.write_bytes(path.read_bytes() + b"changed\n")
+            name = path.relative_to(root).as_posix()
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(
+                email_violations(
+                    name, text,
+                    cache_allowlist=load_cache_allowlist(root / "allow.txt"),
+                    cache_sums=load_cache_sums(path.parent.parent / "SHA256SUMS"),
+                    blob_sha=hashlib.sha256(path.read_bytes()).hexdigest(),
+                ),
+                ["email in " + name],
+            )
+
+    def test_cache_email_not_in_list_fails(self):
+        address = cache_address()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, _, _ = cache_fixture(root, address)
+            other = "other" + chr(64) + "realfirm.com"
+            text = "contact: " + other + "\n"
+            name = path.relative_to(root).as_posix()
+            self.assertEqual(
+                email_violations(
+                    name, text,
+                    cache_allowlist=load_cache_allowlist(root / "allow.txt"),
+                    cache_sums=load_cache_sums(path.parent.parent / "SHA256SUMS"),
+                    blob_sha=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                ),
+                ["email in " + name],
+            )
+
+    def test_cache_allowlist_no_patterns(self):
+        address = cache_address()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path, text, digest = cache_fixture(root, address)
+            domain = address.partition(chr(64))[2]
+            patterns = root / "patterns.txt"
+            patterns.write_text("*" + chr(64) + domain + "\n" + domain + "\n", encoding="utf-8")
+            name = path.relative_to(root).as_posix()
+            self.assertEqual(
+                email_violations(
+                    name, text,
+                    cache_allowlist=load_cache_allowlist(patterns),
+                    cache_sums=load_cache_sums(path.parent.parent / "SHA256SUMS"),
+                    blob_sha=digest,
+                ),
+                ["email in " + name],
+            )
 
 
 class RepoCleanTest(unittest.TestCase):

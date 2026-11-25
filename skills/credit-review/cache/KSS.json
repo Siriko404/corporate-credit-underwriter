@@ -1,0 +1,16 @@
+{
+  "as_of": "2026-03-01",
+  "cik": 885639,
+  "companyfacts_file": "KSS/companyfacts.json",
+  "latest_doc": "KSS/0000950170-25-042662.htm",
+  "name": "KOHLS Corp",
+  "prior_doc": "KSS/0000950170-24-034691.htm",
+  "submissions_file": "KSS/submissions.json",
+  "ticker": "KSS",
+  "tickers_entry": {
+    "cik": 885639,
+    "exchange": "",
+    "name": "KOHLS Corp",
+    "ticker": "KSS"
+  }
+}

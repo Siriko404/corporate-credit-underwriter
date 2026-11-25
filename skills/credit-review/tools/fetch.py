@@ -122,6 +122,8 @@ def _verify_cache(cache: Path) -> set[Path] | None:
 def _cache_entries(cache: Path) -> list[tuple[Path, dict, dict]]:
     entries = []
     for path in sorted(cache.glob("*.json")):
+        if path.name == "check_case.json":
+            continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

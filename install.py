@@ -30,9 +30,11 @@ MODEL_NOTE = (
 )
 
 
-def run_capture(command, cwd=None, env=None):
+def run_capture(command, cwd=None, env=None, drop_contact=False):
     child = os.environ.copy()
     child.update(env or {})
+    if drop_contact:
+        child.pop("SEC_CONTACT", None)
     try:
         proc = subprocess.run(
             command, cwd=cwd, env=child, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT
@@ -213,14 +215,26 @@ def check_offline_pipeline(repo, env=None):
         return False, "no saved rows fixture"
     tool_dir = repo / "skills" / SKILL_NAME / "tools"
     with tempfile.TemporaryDirectory() as folder:
-        for step in ("fetch", "check", "finish"):
+        project = Path(folder)
+        run = common.run_dir(project)
+        commands = (
+            ("fetch", [sys.executable, str(tool_dir / "fetch.py"), case, "--offline"]),
+            ("check", [sys.executable, str(tool_dir / "check.py")]),
+            ("finish", [sys.executable, str(tool_dir / "finish.py")]),
+        )
+        for step, command in commands:
             tool = tool_dir / f"{step}.py"
             if not tool.is_file():
                 return False, f"{step}.py missing"
-            command = [sys.executable, str(tool), case, "--offline", "--rows", str(rows)]
-            code, _ = run_capture(command, cwd=folder, env=env)
+            code, _ = run_capture(command, cwd=project, env=env, drop_contact=True)
             if code != 0:
                 return False, f"{step}.py exit {code}"
+            if step == "fetch":
+                run.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(rows, run / "rows.json")
+        for name in (f"review_{case}.md", f"termsheet_{case}.md"):
+            if not (run / name).is_file():
+                return False, f"missing {name}"
     return True, ""
 
 

@@ -10,13 +10,29 @@ TOOL_STUB = '''\
 import os
 import sys
 from pathlib import Path
+if "SEC_CONTACT" in os.environ:
+    sys.stderr.write("SEC_CONTACT leaked\\n")
+    sys.exit(1)
+name = Path(sys.argv[0]).name
 expected = os.environ.get("CR_EXPECTED_CASE")
-if expected and (len(sys.argv) < 2 or sys.argv[1] != expected):
-    sys.stderr.write("wrong case\\n")
+if name == "fetch.py":
+    if expected and (len(sys.argv) < 2 or sys.argv[1] != expected):
+        sys.stderr.write("wrong case\\n")
+        sys.exit(1)
+    if len(sys.argv) < 3 or sys.argv[2] != "--offline":
+        sys.stderr.write("missing --offline\\n")
+        sys.exit(1)
+    run = Path("credit-review") / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "case.txt").write_text(sys.argv[1], encoding="utf-8")
+elif name in ("check.py", "finish.py") and len(sys.argv) != 1:
+    sys.stderr.write("unexpected args\\n")
     sys.exit(1)
-if "--rows" not in sys.argv or not Path(sys.argv[sys.argv.index("--rows") + 1]).is_file():
-    sys.stderr.write("missing rows fixture\\n")
-    sys.exit(1)
+elif name == "finish.py":
+    case = (Path("credit-review") / "run" / "case.txt").read_text(encoding="utf-8").strip()
+    run = Path("credit-review") / "run"
+    (run / f"review_{case}.md").write_text("stub review\\n", encoding="utf-8")
+    (run / f"termsheet_{case}.md").write_text("stub termsheet\\n", encoding="utf-8")
 sys.exit(0)
 '''
 FAIL_FETCH = '''\

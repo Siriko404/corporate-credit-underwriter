@@ -1,4 +1,5 @@
 import datetime as real_dt
+import shutil
 import sys
 import tempfile
 import unittest
@@ -136,6 +137,35 @@ class CheckTest(unittest.TestCase):
             self.assertIn("FAIL", out)
             self.assertIn("check offline case: FAIL", out)
             self.assertIn("INSTALL SUMMARY", out)
+
+
+class OfflinePipelineTest(unittest.TestCase):
+    def test_real_cache_offline_check_passes(self):
+        ok, detail = install.check_offline_pipeline(_ROOT)
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "")
+
+    def test_corrupt_real_cache_fails_at_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            skill = repo / "skills" / "credit-review"
+            shutil.rmtree(skill)
+            shutil.copytree(_ROOT / "skills" / "credit-review", skill)
+            rows = skill / "cache" / "KOP" / "rows.json"
+            rows.write_bytes(rows.read_bytes() + b"\ncorrupt\n")
+            rc, out, err = fx.run_main(install.main, ["--check", "--skip-model"], home, repo)
+            self.assertNotEqual(rc, 0, out + err)
+            self.assertIn("check offline case: FAIL (fetch.py exit 1)", out)
+
+    def test_offline_check_strips_contact(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, home = fx.build_repo(d)
+            rc, out, err = fx.run_main(
+                install.main, ["--check", "--skip-model"], home, repo,
+                env={"SEC_CONTACT": "Canary Person <canary@validtest.org>"},
+            )
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("check offline case: PASS", out)
 
 
 class InstallerAmendmentsTest(unittest.TestCase):
