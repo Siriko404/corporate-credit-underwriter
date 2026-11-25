@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import verdict
-from ledger import Ledger
+from ledger import Ledger, cited_text as _cited_text
 
 from render_review import (
     _NOT_STATED,
@@ -19,7 +19,6 @@ from render_review import (
     _next_year,
     _rate_text_fig,
 )
-
 
 def _facility_bullets(ctx: dict, led) -> list[str]:
     lines = []
@@ -52,7 +51,7 @@ def _maturity_bullets(ctx: dict, led) -> list[str]:
     return lines
 
 
-def _amendment_bullets(ctx: dict) -> list[str]:
+def _amendment_bullets(ctx: dict, led) -> list[str]:
     lines = []
     for row in _kept(ctx):
         if row.get("kind") != "amendment":
@@ -60,7 +59,7 @@ def _amendment_bullets(ctx: dict) -> list[str]:
         day = row.get("date")
         change = row.get("change") or row.get("quote") or _NOT_STATED
         prefix = f"{day}: " if day else ""
-        lines.append(f"- {prefix}{change} {_marker(row)}")
+        lines.append(f"- {prefix}{_cited_text(led, change, _marker(row))}")
     return lines
 
 
@@ -113,7 +112,7 @@ def render(ctx: dict, led: Ledger) -> str:
     parties = [f"- Borrower: {name}"] if name != "Unknown filer" else []
     facilities = _facility_bullets(ctx, led)
     maturities = _maturity_bullets(ctx, led)
-    amendments = _amendment_bullets(ctx)
+    amendments = _amendment_bullets(ctx, led)
     covenants = _covenant_bullets(ctx, led)
     conditions = _condition_bullets(ctx, led)
     reporting = _reporting_bullets(ctx)

@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import common
 import verdict
-from ledger import Ledger
+from ledger import Ledger, cited_text as _cited_text
 
 _NO_RATING = "Agency ratings stated in the 10-K: no agency rating stated in the 10-K"
 _ADJ_FLAG = "adjusted EBITDA differs from GAAP EBITDA by >20%"
@@ -686,7 +686,10 @@ def render(ctx: dict, led: Ledger) -> str:
         [f"| {item} | {status} |" for item, status in _policy_rows(ctx, led)],
     )
     lines.extend(["", "## 9. Key Risks", ""])
-    risks = [f"- {row.get('text') or _NOT_STATED} {_marker(row)}" for row in _kept(ctx) if row.get("kind") == "risk"]
+    risks = [
+        f"- {_cited_text(led, row.get('text') or _NOT_STATED, _marker(row))}"
+        for row in _kept(ctx) if row.get("kind") == "risk"
+    ]
     lines.extend(risks or ["none stated in filing"])
     _appendix(lines, led, ctx)
     lines.extend(["", "## Appendix B Event Phrases Searched", ""])

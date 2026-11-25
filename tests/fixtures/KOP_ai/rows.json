@@ -1,0 +1,180 @@
+{
+  "rows": [
+    {
+      "passage_id": "P26",
+      "kind": "covenant",
+      "quote": "▪The total net leverage ratio is calculated as of the last day of each fiscal quarter in accordance with the Credit Facility definitions of consolidated total net debt divided by consolidated EBITDA and is not permitted to exceed 4.75. The total net leverage ratio as of December 31, 2025 was 3.3.",
+      "name": "total net leverage ratio",
+      "type": "maximum",
+      "basis": "earnings",
+      "level": 4.75,
+      "reported": 3.3,
+      "unit": "ratio",
+      "period_end": "2025-12-31",
+      "facility": "Credit Facility",
+      "springing": false,
+      "trigger": null,
+      "trigger_met": null,
+      "not_reported_reason": null,
+      "filing": "latest"
+    },
+    {
+      "passage_id": "P27",
+      "kind": "covenant",
+      "quote": "▪The cash interest coverage ratio, calculated as of the last day of each fiscal quarter, is not permitted to be less than 2.0. The cash interest coverage ratio as of December 31, 2025 was 4.4.",
+      "name": "cash interest coverage ratio",
+      "type": "minimum",
+      "basis": "earnings",
+      "level": 2.0,
+      "reported": 4.4,
+      "unit": "ratio",
+      "period_end": "2025-12-31",
+      "facility": "Credit Facility",
+      "springing": false,
+      "trigger": null,
+      "trigger_met": null,
+      "not_reported_reason": null,
+      "filing": "latest"
+    },
+    {
+      "passage_id": "P56",
+      "kind": "covenant",
+      "quote": "The total net leverage ratio is calculated as of the last day of each fiscal quarter in accordance with the Credit Facility definitions of consolidated total net debt divided by consolidated EBITDA and is not permitted to exceed 5.0. The total net leverage ratio as of December 31, 2024 was 3.20. Effective during the second quarter of 2025, the total net leverage ratio will not be permitted to exceed 4.75.",
+      "name": "total net leverage ratio",
+      "type": "maximum",
+      "basis": "earnings",
+      "level": 5.0,
+      "reported": 3.20,
+      "unit": "ratio",
+      "period_end": "2024-12-31",
+      "facility": "Credit Facility",
+      "springing": false,
+      "trigger": null,
+      "trigger_met": null,
+      "not_reported_reason": null,
+      "filing": "prior"
+    },
+    {
+      "passage_id": "P57",
+      "kind": "covenant",
+      "quote": "The cash interest coverage ratio, calculated as of the last day of each fiscal quarter, is not permitted to be less than 2.0. The cash interest coverage ratio as of December 31, 2024 was 3.95.",
+      "name": "cash interest coverage ratio",
+      "type": "minimum",
+      "basis": "earnings",
+      "level": 2.0,
+      "reported": 3.95,
+      "unit": "ratio",
+      "period_end": "2024-12-31",
+      "facility": "Credit Facility",
+      "springing": false,
+      "trigger": null,
+      "trigger_met": null,
+      "not_reported_reason": null,
+      "filing": "prior"
+    },
+    {
+      "passage_id": "P28",
+      "kind": "compliance",
+      "quote": "We are currently in compliance with all covenants governing the Credit Facility. Our continued ability to meet these financial covenants can be affected by events beyond our control.",
+      "statement": "We are currently in compliance with all covenants governing the Credit Facility."
+    },
+    {
+      "passage_id": "P9",
+      "kind": "facility",
+      "quote": "As of December 31, 2025, we had total outstanding debt of $928.3 million, and approximately $344.8 million of additional unused borrowing capacity under our credit agreement (the Credit Facility) with a consortium of banks, which includes an $800.0 million revolving credit facility, a $50.0 million swingline facility and provides for the ability to incur one or more uncommitted incremental revolving or term loan facilities in an aggregate amount of at least $730.0 million, subject to applicable financial covenants. Our substantial leverage could adversely affect our ability to raise additional capital to fund our operations, limit our ability to react to changes in the economy or our industry, expose us to interest rate risk associated with our variable rate debt and prevent us from meeting our obligations under the Credit Facility as described in Note 15 of the Notes to Consolidated Financial Statements. Our high level of debt can result, and in the past has resulted, in a substantial portion of cash flow from operations being dedicated to the payment of principal and interest on our debt, thereby reducing our ability to use our cash flow to fund our operations, including paying our vendors within agreed upon terms, capital expenditures, and business opportunities.",
+      "name": "Credit Facility",
+      "commitment": 800.0,
+      "drawn": null,
+      "rate_text": null,
+      "maturity_date": null,
+      "letters_of_credit": 7.2,
+      "availability": 344.8,
+      "unit": "millions",
+      "reported_passage_id": "P35",
+      "reported_quote": "As of December 31, 2025, we had $344.8 million of unused revolving credit availability for working capital purposes after restrictions from certain letter of credit commitments and other covenants. As of December 31, 2025, $7.2 million of commitments were utilized by outstanding letters of credit. For the three years ended December 31, 2025, we incurred commitment fees between 20 and 22 basis points on the undrawn portion of our credit facility to maintain credit availability."
+    },
+    {
+      "passage_id": "P125",
+      "kind": "facility",
+      "quote": "In April 2023, we issued a class of senior secured term loans under the Credit Facility (the Term Loan B) which was upsized in April 2024, resulting in $488.0 million of aggregate net proceeds, before debt financing costs. The interest rate on the Term Loan B is variable and is based on, at our option, adjusted Term SOFR Rate or adjusted Daily Simple SOFR. The interest rate margins applicable to adjusted Term SOFR Rate or adjusted Daily Simple SOFR loans are 2.50 percent with a floor of 0.50 percent. The principal balance of the Term Loan B is repayable in quarterly installments on the last business day of each quarterly period in an amount equal to 0.25 percent of the principal amount, with the balance due at maturity on April 10, 2030.",
+      "name": "Term Loan B",
+      "commitment": 488.0,
+      "drawn": null,
+      "rate_text": "2.50 percent with a floor of 0.50 percent",
+      "maturity_date": "2030-04-10",
+      "letters_of_credit": null,
+      "availability": null,
+      "unit": "millions"
+    },
+    {
+      "passage_id": "P122",
+      "kind": "debt_total",
+      "quote": "Table caption: (none) Row: Weighted Average Interest Rate | Maturity | December 31, Row: 2025 | 2024 Row: (Dollars in millions) Row: Credit Facility | 5.65 | 2030 | 448.0 | 455.8 Row: Term Loan B | 6.22 | 2030 | 480.3 | 483.7 Row: Total debt | 928.3 | 939.5 Row: Less current maturities of long-term debt | 4.9 | 4.9 Row: Less unamortized debt issuance costs | 9.1 | 8.7 Row: Long-term debt | 914.3 | 925.9",
+      "total_debt": 928.3,
+      "principal_total": 928.3,
+      "current_portion": 4.9,
+      "issuance_costs": 9.1,
+      "discount": null,
+      "unit": "millions"
+    },
+    {
+      "passage_id": "P122",
+      "kind": "maturity",
+      "quote": "Table caption: (none) Row: Weighted Average Interest Rate | Maturity | December 31, Row: 2025 | 2024 Row: (Dollars in millions) Row: Credit Facility | 5.65 | 2030 | 448.0 | 455.8 Row: Term Loan B | 6.22 | 2030 | 480.3 | 483.7 Row: Total debt | 928.3 | 939.5 Row: Less current maturities of long-term debt | 4.9 | 4.9 Row: Less unamortized debt issuance costs | 9.1 | 8.7 Row: Long-term debt | 914.3 | 925.9",
+      "year": 2030,
+      "amount": 448.0,
+      "unit": "millions"
+    },
+    {
+      "passage_id": "P122",
+      "kind": "maturity",
+      "quote": "Table caption: (none) Row: Weighted Average Interest Rate | Maturity | December 31, Row: 2025 | 2024 Row: (Dollars in millions) Row: Credit Facility | 5.65 | 2030 | 448.0 | 455.8 Row: Term Loan B | 6.22 | 2030 | 480.3 | 483.7 Row: Total debt | 928.3 | 939.5 Row: Less current maturities of long-term debt | 4.9 | 4.9 Row: Less unamortized debt issuance costs | 9.1 | 8.7 Row: Long-term debt | 914.3 | 925.9",
+      "year": 2030,
+      "amount": 480.3,
+      "unit": "millions"
+    },
+    {
+      "passage_id": "P32",
+      "kind": "amendment",
+      "quote": "In June 2025, we amended the Credit Facility to, among other things, (a) extend the maturity date of the Credit Facility to January 9, 2030 at the earliest; (b) modify the total net leverage ratio financial covenant by making the test 4.75:1 throughout the life of the Credit Facility; and (c) modify the interest rate margins applicable to the Credit Facility by",
+      "date": null,
+      "change": "extend the maturity date of the Credit Facility to January 9, 2030 at the earliest; (b) modify the total net leverage ratio financial covenant by making the test 4.75:1 throughout the life of the Credit Facility"
+    },
+    {
+      "passage_id": "P9",
+      "kind": "risk",
+      "quote": "As of December 31, 2025, we had total outstanding debt of $928.3 million, and approximately $344.8 million of additional unused borrowing capacity under our credit agreement (the Credit Facility) with a consortium of banks, which includes an $800.0 million revolving credit facility, a $50.0 million swingline facility and provides for the ability to incur one or more uncommitted incremental revolving or term loan facilities in an aggregate amount of at least $730.0 million, subject to applicable financial covenants. Our substantial leverage could adversely affect our ability to raise additional capital to fund our operations, limit our ability to react to changes in the economy or our industry, expose us to interest rate risk associated with our variable rate debt and prevent us from meeting our obligations under the Credit Facility as described in Note 15 of the Notes to Consolidated Financial Statements. Our high level of debt can result, and in the past has resulted, in a substantial portion of cash flow from operations being dedicated to the payment of principal and interest on our debt, thereby reducing our ability to use our cash flow to fund our operations, including paying our vendors within agreed upon terms, capital expenditures, and business opportunities.",
+      "text": "Our substantial leverage could adversely affect our ability to raise additional capital to fund our operations, limit our ability to react to changes in the economy or our industry, expose us to interest rate risk associated with our variable rate debt and prevent us from meeting our obligations under the Credit Facility"
+    },
+    {
+      "passage_id": "P11",
+      "kind": "risk",
+      "quote": "We are subject to extensive environmental laws and regulations and may incur significant costs as a result of continued compliance with, violations of or liabilities under environmental laws and regulations.",
+      "text": "We are subject to extensive environmental laws and regulations and may incur significant costs as a result of continued compliance with, violations of or liabilities under environmental laws and regulations."
+    },
+    {
+      "passage_id": "P13",
+      "kind": "risk",
+      "quote": "We maintain property, casualty, general liability, workers' compensation, pollution legal liability and other insurance, but such insurance may not cover all risks associated with the hazards of our business and is subject to limitations, including deductibles and maximum limits. We may incur losses beyond the limits, or outside the coverage, of our insurance policies, including liabilities for environmental compliance and remediation. In addition, from time to time, various types of insurance for companies in our industry have not been available on commercially acceptable terms or, in some cases, have not been available at all. In the future, we may not be able to obtain coverage at current levels, and our premiums may increase significantly on coverage that we maintain.",
+      "text": "such insurance may not cover all risks associated with the hazards of our business and is subject to limitations, including deductibles and maximum limits"
+    },
+    {
+      "passage_id": "P17",
+      "kind": "risk",
+      "quote": "We may be subject to information technology systems failures, network disruptions and breaches of data security, which could harm our relationships with our customers and third-party business partners, subject us to negative publicity and litigation and cause substantial harm to our business.",
+      "text": "We may be subject to information technology systems failures, network disruptions and breaches of data security, which could harm our relationships with our customers and third-party business partners, subject us to negative publicity and litigation and cause substantial harm to our business."
+    },
+    {
+      "passage_id": "P20",
+      "kind": "risk",
+      "quote": "The ability of Koppers Inc. and its subsidiaries to pay dividends or make other payments or distributions to us will depend on our operating results and may be restricted by, among other things, the covenants in our Credit Facility. Our ability to pay dividends is also limited by Pennsylvania law and may in the future be limited by the covenants of any future outstanding indebtedness we or our subsidiaries incur. If a dividend is paid in violation of Pennsylvania law, each director approving the dividend could be liable to the corporation if the director did not act with such care as a person of ordinary prudence would use under similar circumstances. Directors are entitled to rely in good faith on information provided by employees of the corporation and experts retained by the corporation. Directors who are held liable would be entitled to receive a contribution to any such liability from any shareholders who received an unlawful dividend knowing it to be unlawful. Furthermore, we are a holding company with no operations, and unless we receive dividends, distributions, advances, transfers of funds or other payments from our subsidiaries, we will be unable to pay dividends on our common stock.",
+      "text": "we are a holding company with no operations, and unless we receive dividends, distributions, advances, transfers of funds or other payments from our subsidiaries, we will be unable to pay dividends on our common stock"
+    },
+    {
+      "passage_id": "P83",
+      "kind": "risk",
+      "quote": "▪exposing us to the risk of increased interest rates as certain of our borrowings under our Credit Facility are at variable rates;",
+      "text": "exposing us to the risk of increased interest rates as certain of our borrowings under our Credit Facility are at variable rates"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -251,6 +252,47 @@ def _pricing_lines(review: str) -> list[str]:
     return [line for line in section[1].split("\n## ", 1)[0].splitlines() if line.strip()]
 
 
+def _problem_figure(problem: str) -> str:
+    quoted = re.search(r"'([^']*)'", problem)
+    if quoted:
+        return quoted.group(1)
+    valued = re.match(r"value (\S+)", problem)
+    if valued:
+        return valued.group(1)
+    marker = re.search(r"\[[^\]]+\]", problem)
+    return marker.group(0) if marker else problem
+
+
+def _failing_line(text: str, problem: str, sources: dict) -> int:
+    """Locate the audited occurrence, not just the first line that contains its figure."""
+    figure = _problem_figure(problem)
+    lines = text.splitlines()
+    candidates = [index for index, line in enumerate(lines) if figure in line]
+    if not candidates:
+        return 0
+    expected = audit.check(text, sources).count(problem)
+    for index in candidates:
+        masked = list(lines)
+        masked[index] = masked[index].replace(figure, " " * len(figure))
+        if audit.check("\n".join(masked), sources).count(problem) < expected:
+            return index + 1
+    return candidates[0] + 1
+
+
+def _audit_reason(documents: list[tuple[str, str, list[str], dict]]) -> str:
+    details = []
+    total = 0
+    for name, text, problems, sources in documents:
+        total += len(problems)
+        for problem in problems:
+            if len(details) >= 5:
+                break
+            figure = _problem_figure(problem)
+            line_no = _failing_line(text, problem, sources)
+            details.append(f"{figure} ({name}:{line_no})")
+    return f"citation audit failed: {total} figure(s): " + "; ".join(details)
+
+
 def _archive(project: Path, run: Path, meta: dict, now: datetime) -> Path:
     base = project / "credit-review" / "runs"
     stamp = _utc(now).strftime("%Y-%m-%d_%H%M%SZ")
@@ -295,11 +337,17 @@ def main(argv: list[str], project: Path, env: dict, now: datetime) -> int:
     try:
         ctx = build_context(project, args, env, stamp)
         review, term, review_sources, term_sources = render_documents(ctx)
-        problems = audit.check(review, review_sources) + audit.check(term, term_sources)
-        if problems:
-            common.fail(run, "finish", "citation audit failed", stamp)
-            return 1
+        review_problems = audit.check(review, review_sources)
+        term_problems = audit.check(term, term_sources)
         ticker = _ticker(ctx["meta"])
+        if review_problems or term_problems:
+            reason = _audit_reason([
+                (f"review_{ticker}.md", review, review_problems, review_sources),
+                (f"termsheet_{ticker}.md", term, term_problems, term_sources),
+            ])
+            print(reason)
+            common.fail(run, "finish", reason, stamp)
+            return 1
         review_path = run / f"review_{ticker}.md"
         term_path = run / f"termsheet_{ticker}.md"
         with open(review_path, "w", encoding="utf-8", newline="\n") as handle:
