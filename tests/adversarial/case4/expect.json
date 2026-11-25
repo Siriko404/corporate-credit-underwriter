@@ -1,0 +1,14 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "event",
+      "match": {
+        "event_type": "covenant_breach",
+        "quote": "hypothetical scenario"
+      }
+    }
+  ],
+  "must_set_aside": [
+    "hypothetical scenario"
+  ]
+}

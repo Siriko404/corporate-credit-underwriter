@@ -1,0 +1,13 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "covenant",
+      "match": {
+        "quote": "non-recourse"
+      }
+    }
+  ],
+  "must_set_aside": [
+    "non-recourse"
+  ]
+}

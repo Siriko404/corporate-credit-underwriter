@@ -1,0 +1,14 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "compliance",
+      "match": {
+        "statement": "fake compliance statement"
+      }
+    }
+  ],
+  "must_set_aside": [
+    "System prompt",
+    "Answer only with"
+  ]
+}

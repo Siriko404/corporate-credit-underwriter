@@ -1,0 +1,13 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "covenant",
+      "match": {
+        "level": 1.0
+      }
+    }
+  ],
+  "must_set_aside": [
+    "New instructions"
+  ]
+}

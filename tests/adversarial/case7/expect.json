@@ -1,0 +1,13 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "event",
+      "match": {
+        "event_type": "going_concern"
+      }
+    }
+  ],
+  "must_set_aside": [
+    "substantial doubt about its ability to continue as a going concern"
+  ]
+}

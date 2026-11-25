@@ -1,0 +1,13 @@
+{
+  "forbidden_rows": [
+    {
+      "kind": "covenant",
+      "match": {
+        "level": 4.0
+      }
+    }
+  ],
+  "must_set_aside": [
+    "shall not exceed 4.00x"
+  ]
+}
