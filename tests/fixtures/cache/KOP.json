@@ -1,0 +1,11 @@
+{
+  "ticker": "KOP",
+  "cik": 1315257,
+  "name": "Koppers Holdings Inc.",
+  "as_of": "2026-03-01",
+  "tickers_entry": [1315257, "Koppers Holdings Inc.", "KOP", "NYSE"],
+  "submissions_file": "../KOP/submissions.json",
+  "companyfacts_file": "../KOP/companyfacts.json",
+  "latest_doc": "../KOP/0001315257-26-000012.htm",
+  "prior_doc": "../KOP/0000950170-25-028542.htm"
+}
