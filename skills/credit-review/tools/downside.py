@@ -7,7 +7,12 @@ import verdict
 
 _FALL_KEYS = ("-10%", "-20%", "-30%")
 _TWO_PLACES = Decimal("0.01")
-_GAAP = (("Debt/EBITDA", "maximum"), ("EBIT/Interest", "minimum"))
+_MISSING = "not computed (missing input)"
+_RATIO_UNITS = frozenset({"ratio", "x", "times", "turns"})
+_GAAP = (
+    ("Debt/EBITDA", "maximum", ("Debt/EBITDA", "debt_to_ebitda")),
+    ("EBIT/Interest", "minimum", ("EBIT/Interest", "ebit_to_interest")),
+)
 
 
 def _fall_value(label: str) -> Decimal:
@@ -18,13 +23,27 @@ def _fmt(value: Decimal) -> str:
     return str(value.quantize(_TWO_PLACES, rounding=ROUND_HALF_EVEN))
 
 
-def _not_computed() -> dict:
-    return {key: "not computed" for key in _FALL_KEYS}
+def _not_computed(missing: str = "not computed") -> dict:
+    return {key: missing for key in _FALL_KEYS}
 
 
-def _falls(reported: Decimal | None, direction: str) -> dict:
+def _unit(row: dict) -> str:
+    value = row.get("unit")
+    if value is None:
+        return "ratio"
+    return str(value).strip().lower()
+
+
+def _format(value: Decimal, unit: str) -> str:
+    text = _fmt(value)
+    if unit in _RATIO_UNITS or not unit:
+        return text + "x"
+    return f"{text} {unit}"
+
+
+def _falls(reported, direction, unit, missing: str = "not computed") -> dict:
     if reported is None:
-        return _not_computed()
+        return _not_computed(missing)
     out = {}
     for key in _FALL_KEYS:
         fall = _fall_value(key)
@@ -33,28 +52,38 @@ def _falls(reported: Decimal | None, direction: str) -> dict:
             value = reported / denominator if denominator else None
         else:
             value = reported * (Decimal(1) - fall)
-        out[key] = _fmt(value) if value is not None else "not computed"
+        out[key] = _format(value, unit) if value is not None else missing
     return out
 
 
-def _ratio(ratios, name: str) -> Decimal | None:
+def _ratio_key(text) -> str:
+    return str(text or "").replace("_", "").replace("/", "").replace(" ", "").casefold()
+
+
+def _ratio(ratios, aliases) -> Decimal | None:
     if not isinstance(ratios, dict):
         return None
+    wanted = {_ratio_key(alias) for alias in aliases}
     for key, value in ratios.items():
-        if str(key).replace(" ", "").lower() == name.replace(" ", "").lower():
+        if _ratio_key(key) in wanted:
             return verdict.to_decimal(value)
     return None
 
 
 def _gaap_rows(ratios) -> list[dict]:
-    return [
-        {
+    rows = []
+    for name, direction, aliases in _GAAP:
+        reported = _ratio(ratios, aliases)
+        missing = reported is None
+        rows.append({
             "name": name,
-            "falls": _falls(_ratio(ratios, name), direction),
-            "label": "no limit to compare",
-        }
-        for name, direction in _GAAP
-    ]
+            "falls": _falls(
+                reported, direction, "ratio",
+                missing=_MISSING if missing else "not computed",
+            ),
+            "label": _MISSING if missing else "no limit to compare",
+        })
+    return rows
 
 
 def table(kept: list[dict], ratios: dict) -> list[dict]:
@@ -69,8 +98,12 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         reported = verdict.to_decimal(row.get("reported"))
         level = verdict.to_decimal(row.get("level"))
         direction = verdict.direction(row)
+        unit = _unit(row)
         basis = str(row.get("basis") or "").strip().lower()
-        not_scaled = basis in ("balance_sheet", "balance sheet", "other") or row.get("earnings_scaled") is False
+        not_scaled = (
+            basis in ("balance_sheet", "balance sheet", "other")
+            or row.get("earnings_scaled") is False
+        )
         breached = (reported is not None and reported <= 0) or (
             level is not None
             and reported is not None
@@ -83,7 +116,7 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         )
         rows.append({
             "name": verdict._name(row),
-            "falls": _not_computed() if not_scaled else _falls(reported, direction),
+            "falls": _not_computed() if not_scaled else _falls(reported, direction, unit),
             "label": label,
         })
     if not rows:

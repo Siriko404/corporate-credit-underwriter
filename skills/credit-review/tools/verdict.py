@@ -47,6 +47,19 @@ def _name(row: dict) -> str:
     return str(row.get("name") or row.get("id") or "")
 
 
+def _key(value) -> str:
+    return common.norm_space(str(value or "")).casefold()
+
+
+def _item(row: dict, value, reason) -> dict:
+    return {
+        "name": _name(row),
+        "facility": row.get("facility"),
+        "headroom": value,
+        "reason": reason,
+    }
+
+
 def direction(row: dict) -> str:
     raw = str(row.get("type") or row.get("direction") or row.get("kind") or "").strip().lower()
     return "minimum" if raw in _MINIMUM else "maximum"
@@ -85,6 +98,10 @@ def headroom(cov: dict) -> Decimal | str:
         if reported <= 0:
             return Decimal(-1)
         return (reported - level) / reported
+    if reported < 0:
+        return Decimal(-1)
+    if reported == 0:
+        return Decimal(1)
     return (level - reported) / level
 
 
@@ -117,34 +134,27 @@ def _waiver_relief(rows: list[dict]) -> bool:
 
 
 def _relief(rows: list[dict], cutoff: Decimal) -> bool:
-    amendments = [row for row in rows if _is_amendment(row)]
-    if not amendments:
+    if not any(_is_amendment(row) for row in rows):
         return False
     priors = [row for row in rows if is_covenant(row) and row.get("filing") == "prior"]
     currents = [row for row in rows if is_covenant(row) and row.get("filing") != "prior"]
-    for amendment in amendments:
-        name, facility = amendment.get("name"), amendment.get("facility")
+    for prior in priors:
         for current in currents:
-            if name and current.get("name") != name:
+            if _key(prior.get("name")) != _key(current.get("name")):
                 continue
-            if facility and current.get("facility") not in (None, facility):
+            if _key(prior.get("facility")) != _key(current.get("facility")):
                 continue
-            for prior in priors:
-                if prior.get("name") != current.get("name"):
-                    continue
-                if facility and prior.get("facility") not in (None, facility):
-                    continue
-                cur_level = to_decimal(current.get("level"))
-                pri_level = to_decimal(prior.get("level"))
-                if cur_level is None or pri_level is None:
-                    continue
-                if direction(current) == "maximum" and cur_level <= pri_level:
-                    continue
-                if direction(current) == "minimum" and cur_level >= pri_level:
-                    continue
-                prior_headroom = headroom(prior)
-                if isinstance(prior_headroom, Decimal) and prior_headroom <= cutoff:
-                    return True
+            cur_level = to_decimal(current.get("level"))
+            pri_level = to_decimal(prior.get("level"))
+            if cur_level is None or pri_level is None:
+                continue
+            if direction(current) == "maximum" and cur_level <= pri_level:
+                continue
+            if direction(current) == "minimum" and cur_level >= pri_level:
+                continue
+            prior_headroom = headroom(prior)
+            if isinstance(prior_headroom, Decimal) and prior_headroom <= cutoff:
+                return True
     return False
 
 
@@ -165,18 +175,22 @@ def decide(kept: list[dict]) -> dict:
     unreported_without_reason = False
     for row in current:
         if not is_testable(row):
-            not_tested.append(_name(row))
+            not_tested.append(_item(row, None, "not tested (trigger not met)"))
             continue
         value = headroom(row)
         if not isinstance(value, Decimal):
-            not_tested.append(_name(row))
+            level = to_decimal(row.get("level"))
             reason = row.get("not_reported_reason")
             if reason is None:
                 reason = row.get("reason")
-            if reason is None:
+            if level is None or level <= 0:
+                if reason is None:
+                    reason = "not computed"
+            elif reason is None:
                 unreported_without_reason = True
+            not_tested.append(_item(row, None, reason))
             continue
-        tested.append(_name(row))
+        tested.append(_item(row, value, None))
         headrooms.append((row, value))
 
     watch = _cutoff("watch", "0.10")
@@ -187,10 +201,13 @@ def decide(kept: list[dict]) -> dict:
 
     binding = None
     if headrooms:
-        row, value = min(
-            headrooms,
-            key=lambda item: (item[1], _name(item[0]), str(item[0].get("facility") or "")),
-        )
+        def _sort(item):
+            row, value = item
+            facility = row.get("facility")
+            facility_key = (0, "") if facility is None else (1, _key(facility))
+            return (value, _name(row).casefold(), facility_key)
+
+        row, value = min(headrooms, key=_sort)
         binding = {
             "name": _name(row),
             "facility": row.get("facility"),

@@ -53,8 +53,10 @@ class SpringingTest(unittest.TestCase):
             with self.subTest(springing=springing, trigger=trigger):
                 row = cov(name="spring", springing=springing, trigger=trigger)
                 got = verdict.decide([row])
-                self.assertEqual("spring" in got["tested"], tested)
-                self.assertEqual("spring" in got["not_tested"], not tested)
+                names = [item["name"] for item in got["tested"]]
+                self.assertEqual("spring" in names, tested)
+                untested = [item["name"] for item in got["not_tested"]]
+                self.assertEqual("spring" in untested, not tested)
 
         untriggered = [
             cov(name="a", springing=True, trigger="no"),
