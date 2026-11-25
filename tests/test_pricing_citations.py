@@ -1,5 +1,6 @@
 import sys
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +24,10 @@ def _default_sources():
         "derived": {},
         "data": {},
         "ledger": [
-            ("[desk assumption]", "0.45"),
-            ("[labelled example]", "50.0"),
-            ("[labelled example]", "0.02"),
-            ("[desk assumption]", "6.46%"),
+            ("[desk assumption]", "0.45", Decimal("0.45"), "num", 2),
+            ("[labelled example]", "50.0", Decimal("50.0"), "num", 1),
+            ("[labelled example]", "0.02", Decimal("0.02"), "num", 2),
+            ("[desk assumption]", "6.46%", Decimal("0.0646375"), "pct", 2),
         ],
         "labels": {
             "LGD": "[desk assumption]",
@@ -48,9 +49,9 @@ def _user_sources():
         "derived": {},
         "data": {},
         "ledger": [
-            ("[user input]", "0.40"),
-            ("[user input]", "75.0"),
-            ("[user input]", "7.00%"),
+            ("[user input]", "0.40", Decimal("0.40"), "num", 2),
+            ("[user input]", "75.0", Decimal("75.0"), "num", 1),
+            ("[user input]", "7.00%", Decimal("0.07"), "pct", 2),
         ],
         "labels": {
             "LGD": "[user input]",

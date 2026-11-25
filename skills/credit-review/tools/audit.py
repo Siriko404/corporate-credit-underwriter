@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 
 import common
 
@@ -24,7 +24,11 @@ _EXEMPT = re.compile(
     r"\b\d{10}-\d{2}-\d{6}\b"
     r"|\b\d{4}-\d{2}-\d{2}\b"
     r"|\bP\d+\b|\bR\d+\b|\bFY\d{4}\b"
-    r"|\brule\s+line\s+\d+\b",
+    r"|\brule\s+line\s+\d+\b"
+    r"|\b(?:10-K/A|10-K|10-Q|8-K|40-F|20-F)\b"
+    r"|(?<![\w.-])(?:-10|-20|-30|10|20)%(?!\d)"
+    r"|\[TRUNCATED:[^\]]*\]"
+    r"|\bAppendix\s+[ABC]\b",
     re.I,
 )
 _LABEL_LINE = re.compile(r"^\s*[-*]\s+(?P<name>[^:]+):")
@@ -65,8 +69,6 @@ _LITERALS = frozenset((
     "INSTALL SUMMARY",
     "input changed after FETCH",
 ))
-_SCALES = (Decimal(1), Decimal(1000), Decimal(1000000), Decimal(1000000000))
-
 
 def _decimal(value):
     try:
@@ -131,23 +133,75 @@ def _fact_value(facts, line_id, period):
     return None
 
 
-def _scaled(value, shown):
-    if value is None:
-        return False
-    for factor in _SCALES:
-        if value / factor == shown:
-            return True
-    return False
+def _format_source(value, kind, places):
+    amount = _decimal(value)
+    if amount is None:
+        return None
+    if kind == "usd_m":
+        amount /= Decimal(1000000)
+    elif kind == "pct":
+        amount *= Decimal(100)
+    elif kind == "bps":
+        amount *= Decimal(10000)
+    quantum = Decimal(1).scaleb(-places)
+    rounded = amount.quantize(quantum, rounding=ROUND_HALF_EVEN)
+    formatted = f"{rounded:,.{places}f}"
+    if kind == "pct":
+        formatted += "%"
+    elif kind == "x":
+        formatted += "x"
+    elif kind == "bps":
+        formatted += " bps"
+    return formatted
+
+
+def _source_values(marker, ctx):
+    if marker.startswith("[x:"):
+        match = _X_MARKER.match(marker)
+        value = _fact_value(ctx["facts"], match.group(1), match.group(2)) if match else None
+        return [] if value is None else [value]
+    if marker.startswith("[R"):
+        rid = marker[1:-1]
+        row = ctx["kept"].get(rid)
+        if row is None:
+            row = ctx["kept"].get(rid[1:])
+        return _row_numbers(row) if row is not None else []
+    if marker.startswith("[data:"):
+        match = _DATA_MARKER.match(marker)
+        obj = ctx["data"].get(match.group(1)) if match else None
+        try:
+            value = _lookup(obj, match.group(2)) if obj is not None else None
+        except (KeyError, ValueError):
+            value = None
+        return [] if value is None else [value]
+    if marker.startswith("[f:"):
+        match = _F_MARKER.match(marker)
+        value = ctx["derived"].get(match.group(1)) if match else None
+        return [] if value is None else [value]
+    return None
+
+
+def _check_entry_source(marker, entry, values):
+    formatted, kind, places = entry[1], entry[3], entry[4]
+    for value in values:
+        if _format_source(value, kind, places) == formatted:
+            return []
+    return [f"value {formatted} does not match source for {marker}"]
 
 
 def _check_marker(marker, shown, line, ctx):
     problems = []
     entries = ctx["ledger"].get(marker, [])
     index = ctx["ledger_seq"].get(marker, 0)
-    if index < len(entries):
+    has_entry = index < len(entries)
+    if has_entry:
         ctx["ledger_seq"][marker] = index + 1
-        if shown != entries[index]:
+        formatted = entries[index][1]
+        shown_numbers = common.numbers_in(formatted)
+        if shown_numbers and shown != shown_numbers[0]:
             problems.append(f"value {shown} does not match ledger for {marker}")
+    else:
+        problems.append(f"no ledger entry for {marker}")
 
     if marker in _LABELS:
         match = _LABEL_LINE.match(line)
@@ -155,51 +209,22 @@ def _check_marker(marker, shown, line, ctx):
         required = ctx["labels"].get(name)
         if required != marker:
             problems.append(f"label for {name!r} must be {required!r}, got {marker!r}")
-    elif marker.startswith("[R"):
-        rid = marker[1:-1]
-        row = ctx["kept"].get(rid)
-        if row is None:
-            row = ctx["kept"].get(rid[1:])
-        if row is None:
-            problems.append(f"unknown kept row {rid}")
-        elif shown not in _row_numbers(row):
-            problems.append(f"value {shown} does not match kept row {rid}")
-    elif marker.startswith("[data:"):
-        match = _DATA_MARKER.match(marker)
-        obj = ctx["data"].get(match.group(1)) if match else None
-        try:
-            value = _lookup(obj, match.group(2)) if obj is not None else None
-        except (KeyError, ValueError):
-            value = None
-        if value is None:
-            problems.append(f"data value not found for {marker}")
-        elif _decimal(value) != shown:
-            problems.append(f"value {shown} does not match data {marker}")
-    elif marker.startswith("[f:"):
-        match = _F_MARKER.match(marker)
-        value = ctx["derived"].get(match.group(1)) if match else None
-        if value is None:
-            problems.append(f"derived value not found for {marker}")
-        elif _decimal(value) != shown:
-            problems.append(f"value {shown} does not match derived {marker}")
-    elif marker.startswith("[x:"):
-        match = _X_MARKER.match(marker)
-        value = _fact_value(ctx["facts"], match.group(1), match.group(2)) if match else None
-        if value is None:
-            problems.append(f"fact not found for {marker}")
-        elif not _scaled(_decimal(value), shown):
-            problems.append(f"value {shown} does not match fact {marker}")
-    else:
+        return problems
+
+    values = _source_values(marker, ctx)
+    if values is None:
         problems.append(f"unknown marker {marker}")
+    elif not values:
+        problems.append(f"source not found for {marker}")
+    elif has_entry:
+        problems.extend(_check_entry_source(marker, entries[index], values))
     return problems
 
 
 def check(md: str, sources: dict) -> list[str]:
     ledger = {}
-    for marker, formatted in sources.get("ledger") or []:
-        nums = common.numbers_in(formatted)
-        if nums:
-            ledger.setdefault(marker, []).append(nums[0])
+    for entry in sources.get("ledger") or []:
+        ledger.setdefault(entry[0], []).append(entry)
     ctx = {
         "ledger": ledger,
         "ledger_seq": {},

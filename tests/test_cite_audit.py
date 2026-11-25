@@ -22,13 +22,13 @@ def _sources():
         "derived": {"leverage": Decimal("4.75")},
         "data": {"data.json": {"cash": 38.0}},
         "ledger": [
-            ("[x:debt_noncurrent:2025-12-31]", "925.9"),
-            ("[f:leverage]", "4.75x"),
-            ("[R1]", "50.0"),
-            ("[data:data.json#cash]", "38.0"),
-            ("[desk assumption]", "0.45"),
-            ("[labelled example]", "50.0"),
-            ("[user input]", "0.02"),
+            ("[x:debt_noncurrent:2025-12-31]", "925.9", Decimal("925900000"), "usd_m", 1),
+            ("[f:leverage]", "4.75x", Decimal("4.75"), "x", 2),
+            ("[R1]", "50.0", Decimal("50.0"), "num", 1),
+            ("[data:data.json#cash]", "38.0", Decimal("38.0"), "num", 1),
+            ("[desk assumption]", "0.45", Decimal("0.45"), "num", 2),
+            ("[labelled example]", "50.0", Decimal("50.0"), "num", 1),
+            ("[user input]", "0.02", Decimal("0.02"), "num", 2),
         ],
         "labels": {
             "LGD": "[desk assumption]",
@@ -64,31 +64,19 @@ class TamperTest(unittest.TestCase):
         for shown, tampered, expected in (
             (
                 "925.9", "926.0",
-                [
-                    "value 926 does not match ledger for [x:debt_noncurrent:2025-12-31]",
-                    "value 926 does not match fact [x:debt_noncurrent:2025-12-31]",
-                ],
+                ["value 926 does not match ledger for [x:debt_noncurrent:2025-12-31]"],
             ),
             (
                 "4.75x", "4.85x",
-                [
-                    "value 4.85 does not match ledger for [f:leverage]",
-                    "value 4.85 does not match derived [f:leverage]",
-                ],
+                ["value 4.85 does not match ledger for [f:leverage]"],
             ),
             (
                 "50.0", "50.1",
-                [
-                    "value 50.1 does not match ledger for [R1]",
-                    "value 50.1 does not match kept row R1",
-                ],
+                ["value 50.1 does not match ledger for [R1]"],
             ),
             (
                 "38.0", "38.1",
-                [
-                    "value 38.1 does not match ledger for [data:data.json#cash]",
-                    "value 38.1 does not match data [data:data.json#cash]",
-                ],
+                ["value 38.1 does not match ledger for [data:data.json#cash]"],
             ),
             (
                 "0.45", "0.55",
@@ -111,6 +99,7 @@ class LabelMisuseTest(unittest.TestCase):
             [
                 "value 0.45 does not match ledger for [user input]",
                 "label for 'LGD' must be '[desk assumption]', got '[user input]'",
+                "no ledger entry for [user input]",
             ],
         )
 
@@ -123,6 +112,7 @@ class LabelMisuseTest(unittest.TestCase):
             [
                 "value 50 does not match ledger for [user input]",
                 "label for 'deposits' must be '[labelled example]', got '[user input]'",
+                "no ledger entry for [user input]",
             ],
         )
 
@@ -174,6 +164,102 @@ class DollarLineTest(unittest.TestCase):
         self.assertEqual(
             audit.check("$ python3 -m credit_review check --run 2026-03-01\n", _sources()), []
         )
+
+
+class FiveTupleLedgerTest(unittest.TestCase):
+    def test_five_tuple_ledger(self):
+        md = "required rate 6.46% [f:req_rate]"
+        entry = ("[f:req_rate]", "6.46%", Decimal("0.0646375"), "pct", 2)
+        sources = {
+            "derived": {"req_rate": Decimal("0.0646375")},
+            "ledger": [entry],
+        }
+        self.assertEqual(audit.check(md, sources), [])
+        sources["derived"]["req_rate"] = Decimal("0.0650")
+        problems = audit.check(md, sources)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("req_rate", problems[0])
+
+    def test_usd_m_source_check(self):
+        md = "revenue 1,879.3 [x:revenue:2025-12-31]"
+        entry = (
+            "[x:revenue:2025-12-31]", "1,879.3", Decimal("1879300000"), "usd_m", 1
+        )
+        sources = {
+            "facts": {"revenue": {"2025-12-31": 1879300000}},
+            "ledger": [entry],
+        }
+        self.assertEqual(audit.check(md, sources), [])
+        sources["facts"]["revenue"]["2025-12-31"] = 1879400000
+        problems = audit.check(md, sources)
+        self.assertEqual(len(problems), 1)
+
+    def test_sequence_per_marker(self):
+        sources = {
+            "kept": {"R1": {"id": "R1", "a": 5.0, "b": 6.0}},
+            "ledger": [
+                ("[R1]", "5.0", Decimal("5.0"), "num", 1),
+                ("[R1]", "6.0", Decimal("6.0"), "num", 1),
+            ],
+        }
+        self.assertEqual(audit.check("a 5.0 [R1] b 6.0 [R1]", sources), [])
+        problems = audit.check("a 6.0 [R1] b 5.0 [R1]", sources)
+        self.assertTrue(any("does not match ledger for [R1]" in p for p in problems))
+
+    def test_exemptions_list(self):
+        exempts = (
+            "2025-12-31",
+            "0001234567-25-012345",
+            "P1",
+            "R2",
+            "rule line 42",
+            "FY2025",
+            "10-K",
+            "10-K/A",
+            "10-Q",
+            "8-K",
+            "40-F",
+            "20-F",
+            "-10%",
+            "-20%",
+            "-30%",
+            "10%",
+            "20%",
+            "[TRUNCATED: lines 100-200]",
+            "Appendix A",
+            "Appendix B",
+            "Appendix C",
+            "# 42 Overview",
+            "figure [x:revenue:2025-12-31]",
+        )
+        for line in exempts:
+            with self.subTest(line=line):
+                self.assertEqual(audit.check(line, {}), [])
+        for uncited in ("999.9", "30%"):
+            with self.subTest(uncited=uncited):
+                self.assertEqual(
+                    audit.check(uncited, {}), [f"uncited number {uncited!r}"]
+                )
+
+    def test_extra_marker_occurrence(self):
+        sources = {
+            "kept": {"R1": {"id": "R1", "a": 5.0}},
+            "ledger": [("[R1]", "5.0", Decimal("5.0"), "num", 1)],
+        }
+        problems = audit.check("a 5.0 [R1] b 6.0 [R1]", sources)
+        self.assertIn("no ledger entry for [R1]", problems)
+
+    def test_unknown_marker_empty_ledger(self):
+        for marker in (
+            "[R99]",
+            "[f:nope]",
+            "[x:revenue:2025-12-31]",
+            "[data:data.json#cash]",
+        ):
+            with self.subTest(marker=marker):
+                problems = audit.check(f"x 5.0 {marker}", {})
+                self.assertTrue(problems)
+                self.assertTrue(any(marker in p for p in problems))
 
 
 if __name__ == "__main__":
