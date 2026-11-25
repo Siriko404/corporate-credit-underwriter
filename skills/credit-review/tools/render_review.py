@@ -140,6 +140,13 @@ def _name_text(led, text, marker: str) -> str:
     return _cited_text(led, raw, marker)
 
 
+def _cited_free_text(led, text, marker: str) -> str:
+    raw = str(text or "")
+    if not marker or not _NAME_DIGIT.search(raw):
+        return raw
+    return _cited_text(led, raw, marker)
+
+
 def _name_marker(ctx: dict, name: str) -> str:
     for row in _kept(ctx):
         if verdict.is_covenant(row) and str(row.get("name") or row.get("id") or "") == name:
@@ -272,7 +279,7 @@ def _binding_line(decision: dict, led, ctx: dict) -> str:
 def _covenant_value(row: dict, field: str, led) -> str:
     value = _decimal(row.get(field))
     if value is None:
-        return str(row.get("not_reported_reason") or _NOT_STATED)
+        return _cited_free_text(led, row.get("not_reported_reason") or _NOT_STATED, _marker(row))
     marker = _marker(row)
     unit = str(row.get("unit") or "ratio").lower()
     if unit == "ratio":
@@ -297,8 +304,8 @@ def _covenant_rows(ctx: dict, led) -> list[str]:
             f"| {_name_text(led, name, _marker(row))} | {row.get('facility') or _NOT_STATED} | "
             f"{verdict.direction(row)} | {_covenant_value(row, 'level', led)} | "
             f"{_covenant_value(row, 'reported', led)} | "
-            f"{_headroom_fig(led, headroom, name) if headroom is not None else str(reason or _NOT_STATED)} | "
-            f"{status} |"
+            f"{_headroom_fig(led, headroom, name) if headroom is not None else _cited_free_text(led, reason or _NOT_STATED, _marker(row))} | "
+            f"{_cited_free_text(led, status, _marker(row))} |"
         )
     return rows
 

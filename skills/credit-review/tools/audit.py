@@ -17,7 +17,7 @@ _MARKER = re.compile(
 )
 _NUM = re.compile(
     r"(?P<open>\()?\s*(?P<sign>-(?!\s))?\s*\$?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
-    r"(?P<suffix>x|:1|%|to\s+1\.00)?\s*(?P<close>\))?",
+    r"(?P<suffix>x|:1|%|to\s+1(?:\.0+)?)?\s*(?P<close>\))?",
     re.I,
 )
 _EXEMPT = re.compile(

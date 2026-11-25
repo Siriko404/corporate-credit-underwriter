@@ -7,6 +7,7 @@ from ledger import Ledger, cited_text as _cited_text
 from render_review import (
     _NOT_STATED,
     _appendix,
+    _cited_free_text,
     _as_of,
     _binding_line,
     _covenant_value,
@@ -80,7 +81,7 @@ def _covenant_bullets(ctx: dict, led) -> list[str]:
         lines.append(
             f"- {_name_text(led, name, _marker(row))}: {verdict.direction(row)}; level {_covenant_value(row, 'level', led)}; "
             f"reported {_covenant_value(row, 'reported', led)}; headroom "
-            f"{_headroom_fig(led, headroom, name) if headroom is not None else str(item.get('reason') or _NOT_STATED)}"
+            f"{_headroom_fig(led, headroom, name) if headroom is not None else _cited_free_text(led, item.get('reason') or _NOT_STATED, _marker(row))}"
         )
     return lines
 
@@ -100,9 +101,10 @@ def _condition_bullets(ctx: dict, led) -> list[str]:
         for item in decision.get("not_tested") or []:
             if isinstance(item, dict):
                 name = str(item.get("name") or _NOT_STATED)
+                marker = _name_marker(ctx, name)
                 lines.append(
-                    f"- {_name_text(led, name, _name_marker(ctx, name))}: "
-                    f"{item.get('reason') or _NOT_STATED}"
+                    f"- {_name_text(led, name, marker)}: "
+                    f"{_cited_free_text(led, item.get('reason') or _NOT_STATED, marker)}"
                 )
     return lines
 

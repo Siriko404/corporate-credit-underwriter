@@ -8,7 +8,7 @@ import common
 from common import write_json
 
 _FREE_NUM = re.compile(
-    r"(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<suffix>:1|x|%|to\s+1\.00)?",
+    r"(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<suffix>\s*(?::1|x|%|to\s+1(?:\.0+)?))?",
     re.I,
 )
 
@@ -56,7 +56,7 @@ def cited_text(led: Ledger, text, marker: str) -> str:
         token = match.group("num")
         places = len(token.partition(".")[2]) if "." in token else 0
         led.fig(Decimal(token.replace(",", "")), places, marker, "num")
-        return f"{token}{match.group('suffix') or ''} {marker}"
+        return f"{match.group(0)} {marker}"
 
     pieces = []
     count = 0
