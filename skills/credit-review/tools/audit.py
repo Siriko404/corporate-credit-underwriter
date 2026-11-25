@@ -1,0 +1,250 @@
+"""Independent citation audit: re-parse rendered markdown and verify every figure carries a valid source marker."""
+from __future__ import annotations
+
+import re
+from decimal import Decimal, InvalidOperation
+
+import common
+
+_MARKER = re.compile(
+    r"\[x:[^\]\n]+\]"
+    r"|\[R\d+\]"
+    r"|\[f:[^\]\n]+\]"
+    r"|\[data:[^\]\n]+\]"
+    r"|\[desk assumption\]"
+    r"|\[user input\]"
+    r"|\[labelled example\]"
+)
+_NUM = re.compile(
+    r"(?P<open>\()?\s*(?P<sign>-)?\s*\$?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<suffix>x|:1|%|to\s+1\.00)?\s*(?P<close>\))?",
+    re.I,
+)
+_EXEMPT = re.compile(
+    r"\b\d{10}-\d{2}-\d{6}\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\bP\d+\b|\bR\d+\b|\bFY\d{4}\b"
+    r"|\brule\s+line\s+\d+\b",
+    re.I,
+)
+_LABEL_LINE = re.compile(r"^\s*[-*]\s+(?P<name>[^:]+):")
+_DATA_MARKER = re.compile(r"^\[data:([^#]+)#([^\]]+)\]$")
+_X_MARKER = re.compile(r"^\[x:([^:\]]+):([^\]]+)\]$")
+_F_MARKER = re.compile(r"^\[f:([^\]]+)\]$")
+_LABELS = ("[desk assumption]", "[user input]", "[labelled example]")
+_CLI_LINE = re.compile(
+    r"^\s*(?:\$\s+(?:credit-review|python3|\./)|credit-review\s+(?:fetch|check|finish|audit)\b)"
+)
+_LITERALS = frozenset((
+    "Agency ratings stated in the 10-K: no agency rating stated in the 10-K",
+    "Model grades: not available on this device",
+    "Model grades: not computed (no licensed price data for <date>)",
+    "Model grades: not graded (missing: <names>)",
+    "scores come from agency-rated companies; an unrated company may differ",
+    "No 10-K found; only US 10-K filers are supported",
+    "No SEC filer matches <input>.",
+    "check.py already ran twice. Rows are final; checked.json is unchanged. Go to step 4.",
+    "prior 10-K: only covenant rows allowed",
+    "exceeds 6-risk cap",
+    "not stated in filing",
+    "no limit to compare",
+    "not earnings-scaled",
+    "in breach at 0%",
+    "not tested (trigger not met)",
+    "10-K older than 15 months",
+    "later 10-Q and 8-K filings were not read",
+    "adjusted EBITDA differs from GAAP EBITDA by >20%",
+    "priced on full commitment; no CCF applied",
+    "not computed (no amount)",
+    "not computed (no grade)",
+    "not computed (defaulted rating)",
+    "not computed (PD table not filled)",
+    "ROE at current rate: not computed (no single current rate)",
+    "(floored at funding cost + expected loss)",
+    "floating spread over desk base rate",
+    "INSTALL SUMMARY",
+    "input changed after FETCH",
+))
+_SCALES = (Decimal(1), Decimal(1000), Decimal(1000000), Decimal(1000000000))
+
+
+def _decimal(value):
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _lookup(data, path):
+    current = data
+    for part in path.split("."):
+        if isinstance(current, list):
+            try:
+                current = current[int(part)]
+            except (ValueError, IndexError):
+                raise KeyError(path)
+        elif isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            raise KeyError(path)
+    return current
+
+
+def _row_numbers(row):
+    out = []
+    if isinstance(row, dict):
+        values = [v for k, v in row.items() if k != "id"]
+    elif isinstance(row, list):
+        values = row
+    else:
+        values = [row]
+    for value in values:
+        if isinstance(value, (dict, list)):
+            out.extend(_row_numbers(value))
+        elif isinstance(value, bool):
+            continue
+        elif isinstance(value, (int, float, Decimal)):
+            out.append(Decimal(str(value)))
+        elif isinstance(value, str):
+            out.extend(common.numbers_in(value))
+    return out
+
+
+def _fact_value(facts, line_id, period):
+    if not isinstance(facts, dict):
+        return None
+    year = period[:4]
+    for key in (f"X_{line_id}_{year}", f"{line_id}_{year}"):
+        if key in facts:
+            return facts[key]
+    node = facts.get(line_id)
+    if isinstance(node, dict):
+        if period in node:
+            return node[period]
+        if year in node:
+            return node[year]
+    rows = facts.get("rows")
+    if isinstance(rows, list):
+        for row in rows:
+            if row.get("id") == line_id and row.get("period_end") == period:
+                return row.get("value")
+    return None
+
+
+def _scaled(value, shown):
+    if value is None:
+        return False
+    for factor in _SCALES:
+        if value / factor == shown:
+            return True
+    return False
+
+
+def _check_marker(marker, shown, line, ctx):
+    problems = []
+    entries = ctx["ledger"].get(marker, [])
+    index = ctx["ledger_seq"].get(marker, 0)
+    if index < len(entries):
+        ctx["ledger_seq"][marker] = index + 1
+        if shown != entries[index]:
+            problems.append(f"value {shown} does not match ledger for {marker}")
+
+    if marker in _LABELS:
+        match = _LABEL_LINE.match(line)
+        name = match.group("name").strip() if match else None
+        required = ctx["labels"].get(name)
+        if required != marker:
+            problems.append(f"label for {name!r} must be {required!r}, got {marker!r}")
+    elif marker.startswith("[R"):
+        rid = marker[1:-1]
+        row = ctx["kept"].get(rid)
+        if row is None:
+            row = ctx["kept"].get(rid[1:])
+        if row is None:
+            problems.append(f"unknown kept row {rid}")
+        elif shown not in _row_numbers(row):
+            problems.append(f"value {shown} does not match kept row {rid}")
+    elif marker.startswith("[data:"):
+        match = _DATA_MARKER.match(marker)
+        obj = ctx["data"].get(match.group(1)) if match else None
+        try:
+            value = _lookup(obj, match.group(2)) if obj is not None else None
+        except (KeyError, ValueError):
+            value = None
+        if value is None:
+            problems.append(f"data value not found for {marker}")
+        elif _decimal(value) != shown:
+            problems.append(f"value {shown} does not match data {marker}")
+    elif marker.startswith("[f:"):
+        match = _F_MARKER.match(marker)
+        value = ctx["derived"].get(match.group(1)) if match else None
+        if value is None:
+            problems.append(f"derived value not found for {marker}")
+        elif _decimal(value) != shown:
+            problems.append(f"value {shown} does not match derived {marker}")
+    elif marker.startswith("[x:"):
+        match = _X_MARKER.match(marker)
+        value = _fact_value(ctx["facts"], match.group(1), match.group(2)) if match else None
+        if value is None:
+            problems.append(f"fact not found for {marker}")
+        elif not _scaled(_decimal(value), shown):
+            problems.append(f"value {shown} does not match fact {marker}")
+    else:
+        problems.append(f"unknown marker {marker}")
+    return problems
+
+
+def check(md: str, sources: dict) -> list[str]:
+    ledger = {}
+    for marker, formatted in sources.get("ledger") or []:
+        nums = common.numbers_in(formatted)
+        if nums:
+            ledger.setdefault(marker, []).append(nums[0])
+    ctx = {
+        "ledger": ledger,
+        "ledger_seq": {},
+        "facts": sources.get("facts") or {},
+        "kept": sources.get("kept") or {},
+        "derived": sources.get("derived") or {},
+        "data": sources.get("data") or {},
+        "labels": sources.get("labels") or {},
+        "literals": set(sources.get("literals") or ()),
+    }
+
+    problems = []
+    for line in (md or "").splitlines():
+        stripped = line.lstrip()
+        if (
+            not stripped
+            or stripped.startswith("#")
+            or stripped.startswith("```")
+            or _CLI_LINE.match(line)
+            or line in _LITERALS
+            or line in ctx["literals"]
+        ):
+            continue
+        marker_spans = [(m.group(0), m.start(), m.end()) for m in _MARKER.finditer(line)]
+        masked = list(line)
+        for _, start, end in marker_spans:
+            for i in range(start, end):
+                masked[i] = " "
+        masked_text = "".join(masked)
+        for match in _EXEMPT.finditer(masked_text):
+            for i in range(match.start(), match.end()):
+                masked[i] = " "
+        masked_text = "".join(masked)
+        tokens = [
+            (m.group(0).strip(), m.start("num"), m.end("num"))
+            for m in _NUM.finditer(masked_text)
+        ]
+        for index, (raw, start, end) in enumerate(tokens):
+            next_start = tokens[index + 1][1] if index + 1 < len(tokens) else len(line)
+            gap = [mk for mk in marker_spans if end <= mk[1] < next_start]
+            shown = common.numbers_in(raw)[0]
+            if not gap:
+                problems.append(f"uncited number {raw!r}")
+            elif len(gap) > 1:
+                problems.append(f"multiple markers for number {raw!r}")
+            else:
+                problems.extend(_check_marker(gap[0][0], shown, line, ctx))
+    return problems
