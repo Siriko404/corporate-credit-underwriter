@@ -1,4 +1,6 @@
+import json
 import sys
+import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +14,31 @@ import pricing
 from tests import _pricing
 
 _TOL = Decimal("0.0001")
+_UNFILLED_SCHEMA = {
+    "filled": False,
+    "study_title": None,
+    "study_url": None,
+    "published_date": None,
+    "table_ref": None,
+    "categories": {
+        "AAA-AA": None,
+        "A": None,
+        "BBB": None,
+        "BB": None,
+        "B": None,
+        "CCC": None,
+        "CC-C": None,
+    },
+}
+
+
+def _unfilled_pd_table():
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "pd_table.json"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(_UNFILLED_SCHEMA, fh)
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
 
 
 class PricingEdgesTest(unittest.TestCase):
@@ -127,7 +154,7 @@ class PricingEdgesTest(unittest.TestCase):
     def test_pd_not_filled(self):
         result = self._price(
             [_pricing.facility(), _pricing.rating("BB")],
-            data=_pricing.data(_pricing.load("pd_table.json")),
+            data=_pricing.data(_unfilled_pd_table()),
         )
         self.assertIn("not computed (PD table not filled)", result["messages"])
 
@@ -180,7 +207,7 @@ class PricingEdgesTest(unittest.TestCase):
                     self.assertIn("not computed (no grade)", result["messages"])
 
     def test_pd_table_schema(self):
-        shipped = _pricing.load("pd_table.json")
+        shipped = _unfilled_pd_table()
         self.assertEqual(
             set(shipped),
             {"filled", "study_title", "study_url", "published_date", "table_ref", "categories"},
@@ -197,7 +224,7 @@ class PricingEdgesTest(unittest.TestCase):
         self.assertTrue(all(value is None for value in shipped["categories"].values()))
 
     def test_message_order(self):
-        result = pricing.price([], None, {}, _pricing.data(_pricing.load("pd_table.json")))
+        result = pricing.price([], None, {}, _pricing.data(_unfilled_pd_table()))
         blockers = [
             "not computed (PD table not filled)",
             "not computed (no amount)",

@@ -1,16 +1,8 @@
 {
-  "filled": false,
-  "study_title": null,
-  "study_url": null,
-  "published_date": null,
-  "table_ref": null,
-  "categories": {
-    "AAA-AA": null,
-    "A": null,
-    "BBB": null,
-    "BB": null,
-    "B": null,
-    "CCC": null,
-    "CC-C": null
-  }
+  "filled": true,
+  "study_title": "S&P Global Ratings, Form NRSRO Exhibit 1: Performance Measurement Statistics (2026)",
+  "study_url": "https://www.sec.gov/Archives/edgar/data/1650548/000165054826000001/Ex1_Mar2026.pdf",
+  "published_date": "2026-03-26",
+  "table_ref": "Table 9, Corporate Issuers Ratings 10 Year Transition and Default Rates (December 31, 2015 through December 31, 2025); one-year PD = 1-(1-D10)^(1/10) per category, floor 0.0003 (Basel PD floor)",
+  "categories": {"AAA-AA": "0.0003", "A": "0.0003", "BBB": "0.0016", "BB": "0.0048", "B": "0.0207", "CCC": "0.0714", "CC-C": "0.1640"}
 }
