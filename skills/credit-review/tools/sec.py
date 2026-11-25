@@ -24,12 +24,11 @@ _SETUP = (
     "Set SEC_CONTACT or add ~/.config/credit-review/contact.txt with your real name and email "
     "(no placeholders or example addresses)."
 )
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
-_BAD_NAMES = {
-    "", "name", "your name", "yourname", "changeme", "change me", "placeholder",
-    "noemail", "no email", "user", "someone", "test", "foo", "bar",
-}
-_BAD_LABELS = {"example", "test", "domain", "invalid", "localhost", "yourdomain"}
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PLACEHOLDERS = (
+    "your name", "example.com", "example.org", "test@test", "<email>",
+    "user@domain", "changeme", "placeholder",
+)
 
 
 class ContactError(Exception):
@@ -56,14 +55,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def _valid_contact(contact: str) -> bool:
     if not contact:
         return False
-    name = contact.split("<", 1)[0].strip().strip("\"'").lower()
-    if name in _BAD_NAMES or contact.strip().lower() in _BAD_NAMES:
+    lowered = contact.strip().lower()
+    if any(marker in lowered for marker in _PLACEHOLDERS):
         return False
-    match = _EMAIL.search(contact)
-    if not match:
+    parts = contact.split()
+    if len(parts) < 2:
         return False
-    domain = match.group(0).split("@", 1)[1].lower()
-    return not any(label in _BAD_LABELS for label in domain.split(".")[:-1])
+    email = parts[-1].strip("<>").strip("\"'")
+    if not _EMAIL_RE.match(email):
+        return False
+    name = " ".join(parts[:-1]).strip().strip("\"'")
+    return bool(name)
 
 
 def load_contact(env: dict, home: Path) -> str:
@@ -113,7 +115,7 @@ class Client:
         for attempt in range(len(_BACKOFF) + 1):
             self._throttle()
             try:
-                with self.opener.open(request, timeout=15) as response:
+                with self.opener.open(request, timeout=30) as response:
                     return response.read()
             except urllib.error.HTTPError as exc:
                 error = exc

@@ -35,6 +35,31 @@ class FakeClock:
         self.t += seconds
 
 
+class TimeoutOpener:
+    """Minimal opener seam: accepts handler wrapping and records every open timeout."""
+
+    def __init__(self):
+        self.timeouts = []
+
+    def add_handler(self, handler):
+        pass
+
+    def open(self, request, timeout=None):
+        self.timeouts.append(timeout)
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"ok"
+
+        return Response()
+
+
 class MockHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.received.append(self.path)
@@ -128,6 +153,36 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(len(self.server.received), 1)
         self.assertEqual(self.blocked, [])
 
+    def test_4xx_no_retry(self):
+        for code in (400, 403, 404):
+            with self.subTest(code=code):
+                self.clock.sleeps = []
+                self.server.queue = [(code, {}, b"")]
+                before = len(self.server.received)
+                with self.assertRaises(sec.FetchError):
+                    self.client().get(self.url)
+                self.assertEqual(len(self.server.received) - before, 1)
+                self.assertEqual(self.clock.sleeps, [])
+
+    def test_opener_wrapped(self):
+        target = "https://data.sec.gov/submissions/CIK0000000099.json"
+        self.server.queue = [(302, {"Location": target}, b"")]
+        opener = urllib.request.build_opener(
+            Rewrite(f"http://127.0.0.1:{self.server.server_port}/", self.sends, self.blocked, self.clock)
+        )
+        client = sec.Client(_CANARY, sleep=self.clock.sleep, clock=self.clock, opener=opener)
+        with self.assertRaises(sec.FetchError):
+            client.get(self.url)
+        self.assertEqual(len(self.server.received), 1)
+        self.assertNotIn("CIK0000000099", " ".join(self.server.received))
+
+    def test_timeout_passed(self):
+        opener = TimeoutOpener()
+        client = sec.Client(_CANARY, sleep=self.clock.sleep, clock=self.clock, opener=opener)
+        for _ in range(3):
+            client.get(self.url)
+        self.assertEqual(opener.timeouts, [30, 30, 30])
+
     def test_disallowed_host(self):
         with self.assertRaises(sec.HostError):
             self.client().get("https://example.com/x")
@@ -162,19 +217,26 @@ class ContactTest(unittest.TestCase):
 
     def test_contact_precedence(self):
         self.contact_file.write_text(
-            "File Person <file@validfile.org>\nsecond line is ignored\n", encoding="utf-8"
+            "File Person <file@contact.invalid>\nsecond line is ignored\n", encoding="utf-8"
         )
         self.env = {
-            "SEC_CONTACT": "Env Person <env@validenv.org>",
-            "TCF_SEC_CONTACT": "Tcf Person <tcf@validtcf.org>",
+            "SEC_CONTACT": "Env Person <env@contact.invalid>",
+            "TCF_SEC_CONTACT": "Tcf Person <tcf@contact.invalid>",
         }
-        self.assertEqual(sec.load_contact(self.env, self.home), "Env Person <env@validenv.org>")
+        self.assertEqual(sec.load_contact(self.env, self.home), "Env Person <env@contact.invalid>")
         self.assertEqual(
-            sec.load_contact({"TCF_SEC_CONTACT": "Tcf Person <tcf@validtcf.org>"}, self.home),
-            "File Person <file@validfile.org>",
+            sec.load_contact({"TCF_SEC_CONTACT": "Tcf Person <tcf@contact.invalid>"}, self.home),
+            "File Person <file@contact.invalid>",
         )
         with self.assertRaises(sec.ContactError):
-            sec.load_contact({"TCF_SEC_CONTACT": "Tcf Person <tcf@validtcf.org>"}, self.home / "empty")
+            sec.load_contact({"TCF_SEC_CONTACT": "Tcf Person <tcf@contact.invalid>"}, self.home / "empty")
+
+    def test_contact_grammar(self):
+        for contact in ("Jane Doe <jane@corp.invalid>", "Jane Doe jane@corp.invalid"):
+            with self.subTest(contact=contact):
+                self.assertEqual(sec.load_contact({"SEC_CONTACT": contact}, self.home), contact)
+        with self.assertRaises(sec.ContactError):
+            sec.load_contact({"SEC_CONTACT": "jane@corp.invalid"}, self.home)
 
     def test_placeholder_refused(self):
         for value in (
