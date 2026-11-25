@@ -1,0 +1,97 @@
+{
+  "R1": {
+    "name": "Debt/EBITDA",
+    "numerator": ["total_debt"],
+    "denominator": ["ebitda"]
+  },
+  "R2": {
+    "name": "FFO/Total Debt",
+    "numerator": ["ffo"],
+    "denominator": ["total_debt"]
+  },
+  "R3": {
+    "name": "EBITDA/Interest",
+    "numerator": ["ebitda"],
+    "denominator": ["interest_expense"]
+  },
+  "R4": {
+    "name": "FFO/Interest",
+    "numerator": ["ffo"],
+    "denominator": ["interest_expense"]
+  },
+  "R5": {
+    "name": "CFO/Debt",
+    "numerator": ["cfo"],
+    "denominator": ["total_debt"]
+  },
+  "R6": {
+    "name": "FFO/Net Profit",
+    "numerator": ["ffo"],
+    "denominator": ["net_income"]
+  },
+  "R7": {
+    "name": "NWC/Revenue",
+    "numerator": ["nwc"],
+    "denominator": ["revenue"]
+  },
+  "R8": {
+    "name": "Current Assets/Current Liabilities",
+    "numerator": ["current_assets"],
+    "denominator": ["current_liabilities"]
+  },
+  "R9": {
+    "name": "(FFO + Cash)/Current Liabilities",
+    "numerator": ["ffo", "cash"],
+    "denominator": ["current_liabilities"]
+  },
+  "R10": {
+    "name": "EBITDA/Revenues",
+    "numerator": ["ebitda"],
+    "denominator": ["revenue"]
+  },
+  "R11": {
+    "name": "Cash/Total Debt",
+    "numerator": ["cash"],
+    "denominator": ["total_debt"]
+  },
+  "R12": {
+    "name": "Total Debt/Tangible Net Worth",
+    "numerator": ["total_debt"],
+    "denominator": ["tangible_net_worth"]
+  },
+  "R13": {
+    "name": "Total Debt/Revenue",
+    "numerator": ["total_debt"],
+    "denominator": ["revenue"]
+  },
+  "R14": {
+    "name": "Debt/Capital",
+    "numerator": ["total_debt"],
+    "denominator": ["capital"]
+  },
+  "R15": {
+    "name": "Cash/Asset",
+    "numerator": ["cash"],
+    "denominator": ["total_assets"]
+  },
+  "R16": {
+    "name": "Total Fixed Capital/Total Fixed Assets",
+    "numerator": ["total_fixed_capital"],
+    "denominator": ["total_fixed_assets"]
+  },
+  "R17": {
+    "name": "Equity/Asset",
+    "numerator": ["total_equity"],
+    "denominator": ["total_assets"]
+  },
+  "R18": {
+    "name": "NWC/Total Assets",
+    "numerator": ["nwc"],
+    "denominator": ["total_assets"]
+  },
+  "R19": {
+    "name": "Retained Earnings/Total Assets",
+    "numerator": ["retained_earnings"],
+    "denominator": ["total_assets"]
+  }
+}
