@@ -26,7 +26,7 @@ if str(_TOOLS) not in sys.path:
 
 import spread
 
-from . import build_panel, features, lm_headers, r1_labels, ratings_parser
+from . import build_panel, features, lm_headers, moodys_csv, r1_labels, ratings_parser
 
 _AGENCY = {"sp": "S&P", "moodys": "Moody's", "fitch": "Fitch"}
 _FORM = "10-K"
@@ -129,7 +129,7 @@ def _series_ok(row, agency):
         return (sec == "corporate" and rating_type == "issuer credit rating"
                 and subtype == "local currency lt")
     if kind == "moody":
-        return rating_type in ("lt corporate family ratings", "lt issuer rating")
+        return moodys_csv.series_ok(row)
     if kind == "fitch":
         return rating_type == "long term issuer default rating"
     return False
@@ -185,6 +185,31 @@ def _cpi_at(values, day):
     return values[eligible[-1]] if eligible else values[keys[0]]
 
 
+def _candidate_link_keys(row, name_fields=("obligor_name", "name", "sp_name")):
+    """Return candidate obligor link keys in strict fallback order: id -> LEI -> name."""
+    keys = []
+    oid = str(row.get("obligor_id") or "").strip()
+    if oid:
+        keys.append(oid)
+    lei = str(row.get("lei") or "").strip().upper()
+    if lei:
+        keys.append("LEI:" + lei)
+    for field in name_fields:
+        name = str(row.get(field) or "").strip()
+        if name:
+            keys.append("NAME:" + name.upper())
+            break
+    return keys
+
+
+def _resolve_event_link_key(row, links):
+    """Try id -> LEI -> name against links; return first matching key or default _link_key."""
+    for key in _candidate_link_keys(row):
+        if key in links:
+            return key
+    return _link_key(row)
+
+
 def load_links(path):
     path = Path(path)
     if not path.is_file():
@@ -207,6 +232,21 @@ def load_links(path):
         if str(row.get("sic") or "").strip():
             record["sic"] = str(row.get("sic") or "").strip()
     return links, info, len(rows)
+
+
+def _load_fallback_links(path, primary_links):
+    """Build combined lookup map with id -> LEI -> name keys for event fallback resolution."""
+    combined = dict(primary_links)
+    if not path or not Path(path).is_file():
+        return combined
+    with open(Path(path), newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            cik = _cik(row.get("cik"))
+            if not cik:
+                continue
+            for key in _candidate_link_keys(row):
+                combined.setdefault(key, cik)
+    return combined
 
 
 def load_events(path, agency):
@@ -743,8 +783,23 @@ def _run(args):
 
     start = time.monotonic()
     events = load_events(args.events, args.agency)
+    resolved_links = _load_fallback_links(args.links, links)
+    matched_events = 0
+    for ev in events:
+        resolved = _resolve_event_link_key(ev, resolved_links)
+        ev["obligor_id"] = resolved
+        if resolved in resolved_links:
+            matched_events += 1
+    if events and matched_events == 0:
+        drops["no_matching_agency_links"] = len(events)
+        msg = (
+            f"0 of {len(events)} {_AGENCY[args.agency]} events matched "
+            f"links file {Path(args.links).name}"
+        )
+        timing["link_diagnostic"] = msg
+        print("note: " + msg, file=sys.stderr)
     built = build_panel.build(
-        filing_rows, snapshots_by_cik, events, links, prices=prices,
+        filing_rows, snapshots_by_cik, events, resolved_links, prices=prices,
         drops=drops)
     panel = []
     for row in built:
@@ -784,7 +839,7 @@ def _run(args):
     return 0
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description="R2 panel and Set 1 inputs runner")
     parser.add_argument("--companyfacts", required=True)
     parser.add_argument("--dsf-dir", required=True)
@@ -801,7 +856,11 @@ def main(argv=None):
     selection.add_argument("--slice", dest="slice_n", type=int)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", required=True)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     try:
         return _run(args)
     except (InputError, OSError, ValueError, KeyError, csv.Error,

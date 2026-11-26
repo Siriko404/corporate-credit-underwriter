@@ -8,7 +8,7 @@ import common
 from common import write_json
 
 _FREE_NUM = re.compile(
-    r"(?P<num>(?:(?<![A-Za-z0-9])-)?\d[\d,]*(?:\.\d+)?)(?P<suffix>\s*(?::1|x|%|to\s+1(?:\.0+)?))?",
+    r"(?P<num>(?:(?<![A-Za-z0-9%])-)?\d[\d,]*(?:\.\d+)?)(?P<suffix>\s*(?::1|x|%|to\s+1(?:\.0+)?))?",
     re.I,
 )
 _MONTHS = (

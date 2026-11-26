@@ -379,11 +379,18 @@ def check(md: str, sources: dict) -> list[str]:
             for i in range(match.start(), match.end()):
                 masked[i] = " "
         masked_text = "".join(masked)
-        tokens = [
-            (m.group(0).strip(), m.start("num"), m.end("num"),
-             bool(m.group("sign")), bool(m.group("open") and m.group("close")))
-            for m in _NUM.finditer(masked_text)
-        ]
+        marker_ends = {end for _, _, end in marker_spans}
+        tokens = []
+        for m in _NUM.finditer(masked_text):
+            raw = m.group(0).strip()
+            has_sign = bool(m.group("sign"))
+            if has_sign and m.start("sign") in marker_ends:
+                raw = raw.lstrip("-").strip()
+                has_sign = False
+            tokens.append((
+                raw, m.start("num"), m.end("num"),
+                has_sign, bool(m.group("open") and m.group("close")),
+            ))
         for index, (raw, start, end, sign, paren) in enumerate(tokens):
             next_start = tokens[index + 1][1] if index + 1 < len(tokens) else len(line)
             gap = [mk for mk in marker_spans if end <= mk[1] < next_start]

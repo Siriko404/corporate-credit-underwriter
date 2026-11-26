@@ -591,9 +591,12 @@ def identity_statuses(project, *, env=None, now=None):
 
 
 def is_ebitda_covenant(row):
-    return verdict.is_covenant(row) and "ebitda" in common.norm_space(
-        str(row.get("name") or "")
-    ).casefold()
+    if not verdict.is_covenant(row):
+        return False
+    if "ebitda" in common.norm_space(str(row.get("name") or "")).casefold():
+        return True
+    return (str(row.get("basis") or "").strip().lower() == "earnings"
+            and row.get("filing") != "prior" and verdict.is_testable(row))
 
 
 def downside_problems(kept, ratios=None, rows=None):
@@ -639,10 +642,26 @@ def _norm_level(level):
 
 def _norm_covenant_name(name):
     text = common.norm_space(str(name or "")).casefold()
-    for prefix in ("the ", "a ", "ratio of "):
-        if text.startswith(prefix):
-            text = text[len(prefix):].strip()
+    changed = True
+    while changed:
+        changed = False
+        for prefix in ("the ", "a ", "ratio of ", "minimum ", "maximum ", "min ", "max "):
+            if text.startswith(prefix) and len(text) > len(prefix):
+                text = text[len(prefix):].strip()
+                changed = True
+        for suffix in (" minimum", " maximum", " min", " max"):
+            if text.endswith(suffix) and len(text) > len(suffix):
+                text = text[:-len(suffix)].strip()
+                changed = True
     return text
+
+
+def _quotes_match(q1, q2):
+    a = common.norm_space(str(q1 or "")).casefold()
+    b = common.norm_space(str(q2 or "")).casefold()
+    if not a or not b:
+        return False
+    return a == b or a[:60] in b or b[:60] in a
 
 
 def covenant_signature(row):
@@ -700,7 +719,23 @@ def _validate_cross_row(row):
     return None
 
 
+def _uncompared_kept_covenants(rows):
+    out = []
+    for row in (rows or []):
+        if not isinstance(row, dict) or not verdict.is_covenant(row):
+            continue
+        if str(row.get("filing") or "") == "prior":
+            continue
+        if verdict.to_decimal(row.get("level")) is None:
+            out.append({
+                "name": str(row.get("name") or ""),
+                "reason": "no numeric level (cross prompt asks for numeric level only)",
+            })
+    return out
+
+
 def cross_compare(kept_rows, cross_rows, *, set_aside=None):
+    uncompared_kept = _uncompared_kept_covenants(kept_rows)
     if cross_rows is not None and not isinstance(cross_rows, list):
         return {
             "pass": False,
@@ -711,6 +746,8 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
             "missing": [covenant_signature(row) for row in _current_covenants(kept_rows)],
             "extra": [],
             "set_aside_matches": [],
+            "uncompared_kept": uncompared_kept,
+            "duplicate_cross": [],
         }
     invalid_rows = []
     for idx, row in enumerate(cross_rows or []):
@@ -720,14 +757,67 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
     kept_covs = _current_covenants(kept_rows)
     cross_covs = _current_covenants(cross_rows)
     kept = [covenant_signature(row) for row in kept_covs]
-    cross = [covenant_signature(row) for row in cross_covs]
-    missing = [item for item in kept if item not in cross]
+
+    # Deduplicate cross rows by normalized signature, retaining all quotes per signature
+    dedup_entries = []
+    seen_cross = {}
+    duplicate_cross = []
+    for row in cross_covs:
+        sig = covenant_signature(row)
+        if sig in seen_cross:
+            duplicate_cross.append(sig)
+            q = str(row.get("quote") or "")
+            if q:
+                seen_cross[sig]["quotes"].append(q)
+            continue
+        entry = {
+            "sig": sig,
+            "row": row,
+            "quotes": [str(row.get("quote") or "")] if row.get("quote") else [],
+        }
+        seen_cross[sig] = entry
+        dedup_entries.append(entry)
+    cross = [e["sig"] for e in dedup_entries]
+
+    # Pass 1: exact normalized (name, level) match
+    matched_kept_idx = set()
+    matched_cross_idx = set()
+    for ci, entry in enumerate(dedup_entries):
+        for ki, ksig in enumerate(kept):
+            if ki not in matched_kept_idx and entry["sig"] == ksig:
+                matched_kept_idx.add(ki)
+                matched_cross_idx.add(ci)
+                break
+
+    # Pass 2: renamed covenant with same level, same type/direction, and same quote
+    for ci, entry in enumerate(dedup_entries):
+        if ci in matched_cross_idx:
+            continue
+        crow = entry["row"]
+        clevel = entry["sig"][1]
+        ctype = verdict.direction(crow)
+        for ki, krow in enumerate(kept_covs):
+            if ki in matched_kept_idx:
+                continue
+            if kept[ki][1] != clevel:
+                continue
+            ktype = verdict.direction(krow)
+            if ktype and ctype and ktype != ctype:
+                continue
+            kquote = krow.get("quote")
+            if any(_quotes_match(cq, kquote) for cq in entry["quotes"]):
+                matched_kept_idx.add(ki)
+                matched_cross_idx.add(ci)
+                break
+
+    missing = [kept[ki] for ki in range(len(kept)) if ki not in matched_kept_idx]
     extra = []
     set_aside_matches = []
-    for row, sig in zip(cross_covs, cross):
-        if sig in kept:
+    for ci, entry in enumerate(dedup_entries):
+        if ci in matched_cross_idx:
             continue
-        reason = _match_set_aside(row, set_aside)
+        sig = entry["sig"]
+        reason = _match_set_aside(entry["row"], set_aside)
         if reason:
             set_aside_matches.append({"signature": sig, "reason": reason})
         else:
@@ -742,6 +832,8 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
         "missing": missing,
         "extra": extra,
         "set_aside_matches": set_aside_matches,
+        "uncompared_kept": uncompared_kept,
+        "duplicate_cross": duplicate_cross,
     }
 
 

@@ -94,21 +94,54 @@ def verify(model_dir: Path) -> dict:
 
 
 class TestLockError(RuntimeError):
-    """Raised when test rows have already been read (test_read.json exists)."""
+    """Raised when test rows have already been read (test_read lock exists)."""
 
 
-def test_lock_path(out_dir: Path | str) -> Path:
-    return Path(out_dir) / "test_read.json"
+def _agency_slug(agency: str) -> str:
+    cleaned = "".join(ch for ch in str(agency).casefold() if ch.isalnum())
+    if cleaned in ("sp", "standardpoors"):
+        return "sp"
+    if "moody" in cleaned:
+        return "moodys"
+    if "fitch" in cleaned:
+        return "fitch"
+    return cleaned or "agency"
 
 
-def check_test_lock(out_dir: Path | str) -> Path:
-    marker = test_lock_path(out_dir)
+def test_lock_path(
+    lock_dir: Path | str,
+    *,
+    agency: str | None = None,
+    panel_sha256: str | None = None,
+) -> Path:
+    base = Path(lock_dir)
+    if agency and panel_sha256:
+        return base / f"test_read_{_agency_slug(agency)}_{str(panel_sha256)[:16]}.json"
+    return base / "test_read.json"
+
+
+def check_test_lock(
+    lock_dir: Path | str,
+    *,
+    agency: str | None = None,
+    panel_sha256: str | None = None,
+) -> Path:
+    marker = test_lock_path(lock_dir, agency=agency, panel_sha256=panel_sha256)
     if marker.is_file():
         raise TestLockError(f"test rows already read: {marker}")
+    if agency:
+        for other in sorted(Path(lock_dir).glob(f"test_read_{_agency_slug(agency)}_*.json")):
+            raise TestLockError(f"test rows already read for this agency: {other}")
     return marker
 
 
-def record_test_read(out_dir: Path | str, payload: dict) -> Path:
-    marker = check_test_lock(out_dir)
+def record_test_read(
+    lock_dir: Path | str,
+    payload: dict,
+    *,
+    agency: str | None = None,
+    panel_sha256: str | None = None,
+) -> Path:
+    marker = check_test_lock(lock_dir, agency=agency, panel_sha256=panel_sha256)
     _write_json(marker, payload)
     return marker

@@ -101,7 +101,7 @@ def _write_panel(path, rows):
         writer.writerows(rows)
 
 
-def _run(panel, out, slice_mode=False):
+def _run(panel, out, slice_mode=False, lock_dir=None):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     command = [
@@ -110,6 +110,9 @@ def _run(panel, out, slice_mode=False):
     ]
     if slice_mode:
         command.append("--slice")
+    else:
+        target_lock = lock_dir if lock_dir is not None else Path(out)
+        command.extend(["--lock-dir", str(target_lock)])
     return subprocess.run(
         command, cwd=_ROOT, env=env, text=True, capture_output=True)
 
@@ -267,7 +270,7 @@ class FullFitTest(unittest.TestCase):
             self.assertIn("rows", timing["stages"][stage])
 
     def test_second_test_read_refused(self):
-        self.assertTrue((self.out / "test_read.json").is_file())
+        self.assertEqual(len(list(self.out.glob("test_read_*.json"))), 1)
         second = _run(self.panel, self.out)
         self.assertNotEqual(second.returncode, 0)
         combined = (second.stdout + second.stderr).casefold()
@@ -275,7 +278,7 @@ class FullFitTest(unittest.TestCase):
 
     def test_consume_test_refuses_second_call(self):
         with self.assertRaises(r2_fit.TestAlreadyRead):
-            r2_fit._consume_test(self.out, self.panel, AGENCY, SPLIT_YEAR)
+            r2_fit._consume_test(self.out, self.panel, AGENCY, SPLIT_YEAR, lock_dir=self.out)
 
     def test_model_dir_round_trips_through_infer(self):
         first = self.rows[0]

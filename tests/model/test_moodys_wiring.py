@@ -74,7 +74,7 @@ class MoodysWiringTest(unittest.TestCase):
             feats = {("0000001001", 2022): {"f1": 1.0}, ("0000001002", 2023): {"f1": 2.0}, ("0000001003", 2024): {"f1": 3.0}}
             md = td / "RESULTS-A.md"
             out = run_agency.run_agency(
-                "moodys", out_dir=td / "m_out", results_md=md, min_labels=10,
+                "moodys", out_dir=td / "m_out", results_md=md, lock_dir=td / "locks", min_labels=10,
                 moodys_csv_path=csv_path, moodys_map=cmap, issuers=issuers, features_by_cik_fy=feats,
             )
             self.assertEqual(out["status"], "not_linked")

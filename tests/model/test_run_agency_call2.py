@@ -1,4 +1,4 @@
-"""G209 (Items 12, 13, 19): real oprobit fit, validation-only selection, shared test lock, and vwretd report-only."""
+"""G209/G403: real oprobit fit, validation-only selection, required shared test lock, and vwretd report-only."""
 import json
 import sys
 import tempfile
@@ -10,12 +10,14 @@ sys.path.insert(0, str(_ROOT / "src"))
 
 from crmodel import lock as shared_lock, run_agency  # noqa: E402
 
+_NOTCHES = (2, 6, 9, 12, 15, 18, 20)
 
-def _synth_panel(agency: str, years=(2020, 2021, 2022, 2023, 2024), per_year=10):
+
+def _synth_panel(agency: str, years=(2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024), per_year=110):
     rows = []
     for fy in years:
         for i in range(per_year):
-            notch = 6 + (i % 7)
+            notch = _NOTCHES[i % len(_NOTCHES)]
             rows.append({
                 "agency": agency,
                 "cik": f"{1000000 + i:010d}",
@@ -40,15 +42,20 @@ class RunAgencyCall2Test(unittest.TestCase):
             panel = td / "panel.json"
             panel.write_text(json.dumps({"rows": _synth_panel("S&P")}), encoding="utf-8")
             md = td / "RESULTS-A.md"
-            res = run_agency.run_agency("sp", panel_path=panel, out_dir=td / "sp", results_md=md)
+            lock_dir = td / "locks"
+            res = run_agency.run_agency(
+                "sp", panel_path=panel, out_dir=td / "sp",
+                results_md=md, lock_dir=lock_dir,
+            )
             self.assertEqual(res["status"], "ok")
             self.assertIn("oprobit", res["models_fitted"])
             self.assertIn("oprobit", res["val_scores"])
             self.assertTrue((td / "sp/split_plan.json").is_file())
-            self.assertTrue((td / "sp/test_read.json").is_file())
+            self.assertTrue(any(lock_dir.glob("test_read_sp_*.json")))
             # Shared lock module must block a second read
+            panel_hash = run_agency._file_sha256(panel)
             with self.assertRaises(shared_lock.TestLockError):
-                shared_lock.check_test_lock(td / "sp")
+                shared_lock.check_test_lock(lock_dir, agency="S&P", panel_sha256=panel_hash)
 
     def test_item19_vwretd_check_trip_reports_unavailable_and_continues(self):
         with tempfile.TemporaryDirectory() as td:
@@ -58,7 +65,8 @@ class RunAgencyCall2Test(unittest.TestCase):
             md = td / "RESULTS-A.md"
             # Simulate r1_market returning exit 3 (vwretd vs msi threshold tripped)
             res = run_agency.run_agency(
-                "fitch", panel_path=panel, out_dir=td / "fitch", results_md=md,
+                "fitch", panel_path=panel, out_dir=td / "fitch",
+                results_md=md, lock_dir=td / "locks",
                 market_check_fn=lambda: 3,
             )
             self.assertEqual(res["status"], "ok")

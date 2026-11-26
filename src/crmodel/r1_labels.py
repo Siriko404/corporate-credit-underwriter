@@ -20,7 +20,7 @@ except ImportError:
     pa = None
     pq = None
 
-from . import build_panel, link_obligors, lm_headers, ratings_parser, split
+from . import build_panel, link_obligors, lm_headers, moodys_csv, ratings_parser, split
 
 _LABEL = {"sp": "S&P", "moody": "Moody's", "fitch": "Fitch"}
 _FORM_10K = "10-K"
@@ -406,10 +406,89 @@ def _write_labels(path, labels):
                 "cik", "filing_date", "fiscal_year", "agency", "notch", "grade")])
 
 
-def _link_agencies(events, headers, out):
-    """Link every agency: LEI first (no LM source -> report), then exact/loose names."""
+_AGENCY_LINK_FILE = {
+    "S&P": "sp_links.csv",
+    "Moody's": "moodys_links.csv",
+    "Fitch": "fitch_links.csv",
+}
+
+
+def _header_info_by_cik(headers):
+    info = {}
+    for row in headers or ():
+        cik = str(row.get("cik") or "").strip()
+        if not cik:
+            continue
+        cik10 = cik.zfill(10) if cik.isdigit() else cik
+        rec = info.setdefault(cik10, {"us": "1", "sic": ""})
+        sic = str(row.get("sic") or "").strip()
+        if sic and not rec["sic"]:
+            rec["sic"] = sic
+        if "us" in row and str(row.get("us") or "").strip() in ("0", "1"):
+            rec["us"] = str(row["us"]).strip()
+    return info
+
+
+def _write_agency_links(path, rows):
+    cols = list(link_obligors.LINK_COLUMNS) + ["lei"]
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _merge_cik_lei_links(base_rows, events, headers):
+    """Build agency link rows trying CIK column -> LEI -> existing name-matcher rows."""
+    hdr_info = _header_info_by_cik(headers)
+    lei_map = {}
+    for row in headers or ():
+        lei = str(row.get("lei") or "").strip().upper()
+        cik = str(row.get("cik") or "").strip()
+        if lei and cik and cik.isdigit():
+            lei_map[lei] = cik.zfill(10)
+
+    by_key = {}
+    for row in base_rows or ():
+        key = str(row.get("obligor_id") or "").strip() or (
+            "NAME:" + str(row.get("sp_name") or "").strip().upper()
+        )
+        if key:
+            by_key[key] = dict(row)
+
+    for ev in events or ():
+        oid = str(ev.get("obligor_id") or "").strip()
+        name = str(ev.get("obligor_name") or ev.get("name") or "").strip()
+        lei = str(ev.get("lei") or "").strip().upper()
+        raw_cik = str(ev.get("cik") or "").strip()
+        key = oid or (f"LEI:{lei}" if lei else (f"NAME:{name.upper()}" if name else ""))
+        if not key:
+            continue
+        cik10 = ""
+        method = ""
+        if raw_cik and raw_cik.isdigit():
+            cik10, method = raw_cik.zfill(10), "cik"
+        elif lei and lei in lei_map:
+            cik10, method = lei_map[lei], "lei"
+        if cik10:
+            hinfo = hdr_info.get(cik10, {"us": "1", "sic": ""})
+            by_key[key] = {
+                "obligor_id": oid,
+                "sp_name": name,
+                "cik": cik10,
+                "us": hinfo["us"],
+                "sic": hinfo["sic"],
+                "match": method,
+                "lei": lei,
+            }
+        elif key in by_key and lei and not by_key[key].get("lei"):
+            by_key[key]["lei"] = lei
+
+    return list(by_key.values())
+
+
+def _link_agencies(events, headers, out, *, moodys_events=None):
+    """Link every agency (CIK -> LEI -> name) and write per-agency link CSVs."""
     report = {}
-    sp_rows = []
     for agency in ("S&P", "Moody's", "Fitch"):
         subset = [row for row in events if row.get("agency") == agency]
         rows, stats = link_obligors.link_full(
@@ -432,9 +511,18 @@ def _link_agencies(events, headers, out):
             "name_linked": named,
             "match_rate": round(named / total, 6) if total else 0.0,
         }
+        link_file = out / _AGENCY_LINK_FILE[agency]
         if agency == "S&P":
-            sp_rows = rows
-    link_obligors.write_links(out / "sp_links.csv", sp_rows)
+            link_obligors.write_links(link_file, rows)
+        else:
+            extra_evs = moodys_events if (agency == "Moody's" and moodys_events) else subset
+            merged = _merge_cik_lei_links(rows, extra_evs, headers)
+            _write_agency_links(link_file, merged)
+            if merged and not named:
+                linked_cnt = sum(1 for r in merged if r.get("cik"))
+                denom = max(total, len(merged))
+                report[agency]["linked_obligors"] = linked_cnt
+                report[agency]["match_rate"] = round(linked_cnt / denom, 6) if denom else 0.0
     return report
 
 
@@ -445,10 +533,43 @@ def _run(args):
     counts = {}
     seconds = {}
 
+    moodys_events = []
+    if getattr(args, "moodys_csv", None):
+        moodys_events = moodys_csv.parse_csvs(
+            args.moodys_csv, column_map=getattr(args, "moodys_map", None))
+
     if stage in ("parse", "all"):
         start = time.monotonic()
-        counts["events"] = dict(sorted(
-            ratings_parser.parse_archives(args.archives, out).items()))
+        if args.archives:
+            ev_counts = dict(ratings_parser.parse_archives(args.archives, out))
+        else:
+            ev_counts = {}
+            with gzip.open(str(out / "events.csv.gz"), "wt", newline="", encoding="utf-8") as fh:
+                csv.DictWriter(fh, fieldnames=ratings_parser.COLUMNS).writeheader()
+        if moodys_events:
+            with gzip.open(str(out / "events.csv.gz"), "at", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=ratings_parser.COLUMNS, extrasaction="ignore")
+                for ev in moodys_events:
+                    writer.writerow({
+                        "agency": ev.get("agency", "Moody's"),
+                        "source_file_date": "",
+                        "sec_class": ev.get("sec_class", ""),
+                        "obligor_name": ev.get("name", ""),
+                        "obligor_id": ev.get("obligor_id", ""),
+                        "lei": ev.get("lei", ""),
+                        "rating": ev.get("grade", ""),
+                        "action_date": ev.get("action_date", ""),
+                        "action_class": "",
+                        "rating_type": ev.get("rating_type", ""),
+                        "rating_subtype": ev.get("rating_subtype", ""),
+                        "rating_term": "Long Term",
+                        "outlook": "",
+                        "watch": "",
+                        "issuer_paid": "",
+                        "action_note": "",
+                    })
+            ev_counts["Moody's"] = ev_counts.get("Moody's", 0) + len(moodys_events)
+        counts["events"] = dict(sorted(ev_counts.items()))
         seconds["parse"] = round(time.monotonic() - start, 3)
     else:
         seconds["parse"] = 0.0
@@ -473,7 +594,18 @@ def _run(args):
         counts["series_events_corporate"] = ratings_parser.series_counts(
             events, corporate_only=True)
         counts["lm_headers_rows"] = len(reduced)
-        counts["links"] = _link_agencies(events, reduced, out)
+        counts["links"] = _link_agencies(events, reduced, out, moodys_events=moodys_events)
+        if moodys_events:
+            m_link = moodys_csv.link_events(moodys_events, headers)
+            counts["moodys_link"] = {
+                "total_obligors": m_link["total_obligors"],
+                "linked_obligors": m_link["linked_obligors"],
+                "link_rate": round(m_link["link_rate"], 6),
+                "by_method": m_link["by_method"],
+            }
+            if "Moody's" in counts["links"]:
+                counts["links"]["Moody's"]["match_rate"] = round(m_link["link_rate"], 6)
+                counts["links"]["Moody's"]["linked_obligors"] = m_link["linked_obligors"]
         seconds["link"] = round(time.monotonic() - start, 3)
     else:
         seconds["link"] = 0.0
@@ -485,8 +617,24 @@ def _run(args):
 
     counts["seconds"] = seconds
     label_start = time.monotonic()
-    ratings = parse_archives(args.archives)
+    ratings = parse_archives(args.archives) if args.archives else []
     linked, methods = link_ciks(ratings, headers)
+    if moodys_events:
+        m_link = moodys_csv.link_events(moodys_events, headers)
+        counts["moodys_link"] = {
+            "total_obligors": m_link["total_obligors"],
+            "linked_obligors": m_link["linked_obligors"],
+            "link_rate": round(m_link["link_rate"], 6),
+            "by_method": m_link["by_method"],
+        }
+        start_seq = len(ratings)
+        for offset, ev in enumerate(moodys_events):
+            ratings.append({**ev, "seq": start_seq + offset})
+        for ev in m_link["linked"]:
+            key = link_obligors._key(ev)
+            if key and key not in linked:
+                linked[key] = ev["cik"]
+                methods[key] = "row" if ev.get("link_method") == "cik" else str(ev.get("link_method") or "name")
 
     dates_by_cik = collections.defaultdict(list)
     for header in headers:
@@ -526,7 +674,7 @@ def _run(args):
     return 0 if lock["status"] == "locked" else 3
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description="R1 rating labels runner")
     parser.add_argument("--archives")
     parser.add_argument("--moodys-csv", default=None)
@@ -537,7 +685,11 @@ def main(argv=None):
     parser.add_argument("--compustat")
     parser.add_argument("--out", required=True)
     parser.add_argument("--stage", choices=("parse", "link", "all"), default="all")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     errors = (InputError, OSError, ValueError, KeyError, zipfile.BadZipFile, csv.Error)
     if pa is not None:
         errors += (pa.ArrowException,)

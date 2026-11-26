@@ -1,7 +1,8 @@
-"""Moody's CSV ratings history parser driven by a JSON column map (item 14).
+"""Moody's CSV ratings history parser driven by a JSON column map.
 
 Emits the same obligor-event dict shape as r1_labels.parse_archives / ratings_parser.parse.
 Validates required logical fields (never silent 0 events), supports per-field date_formats,
+enforces one shared organization-level long-term issuer series rule with r2_panel,
 and links obligors to CIK via CIK -> LEI -> link_obligors name matcher.
 """
 from __future__ import annotations
@@ -24,10 +25,65 @@ from . import link_obligors  # noqa: E402
 DEFAULT_MAP = Path(__file__).with_name("moodys_columns.json")
 REQUIRED_FIELDS = ("obligor_id", "name", "action_date", "grade")
 _EXCLUDED = frozenset({"d", "sd", "rd", "wd", "we", "wo", "wr", "nr"})
+_SHORT_TERM = frozenset({"short term", "short-term", "st"})
+_ORG_TYPES = frozenset({"organization", "obligor", "issuer", "entity"})
+CANON_CFR = "LT Corporate Family Ratings"
+CANON_ISSUER = "LT Issuer Rating"
+ACCEPTED_SERIES = frozenset({CANON_CFR.casefold(), CANON_ISSUER.casefold()})
+_LONG_TERM_TYPES = frozenset({
+    "lt corporate family ratings",
+    "lt issuer rating",
+    "long term rating",
+    "long-term rating",
+    "issuer rating",
+    "long term issuer rating",
+    "long-term issuer rating",
+    "corporate family rating",
+    "corporate family ratings",
+    "long-term corporate family rating",
+    "long term corporate family rating",
+})
 _FIELDS = (
     "obligor_id", "name", "lei", "cik", "action_date", "grade", "notch",
     "rating_type", "rating_subtype", "sec_class", "agency", "series",
 )
+
+
+def _is_short_term(*values: str) -> bool:
+    for val in values:
+        low = norm_space(str(val or "")).casefold()
+        if not low:
+            continue
+        if low in _SHORT_TERM or "short term" in low or "short-term" in low:
+            return True
+    return False
+
+
+def canonical_rating_type(rating_type: str, rating_subtype: str = "") -> str:
+    """Map Moody's org-level long-term issuer/CFR labels to canonical r2_panel series names."""
+    rt_raw = norm_space(str(rating_type or ""))
+    st_raw = norm_space(str(rating_subtype or ""))
+    rt = rt_raw.casefold()
+    st = st_raw.casefold()
+    if "corporate family" in rt or "corporate family" in st or "cfr" in rt or "cfr" in st:
+        return CANON_CFR
+    if rt in _LONG_TERM_TYPES or "issuer" in rt or "issuer" in st:
+        return CANON_ISSUER
+    return rt_raw
+
+
+def series_ok(row: dict) -> bool:
+    """Shared Moody's series rule used by both moodys_csv.parse_csvs and r2_panel._series_ok."""
+    obj_type = norm_space(str(row.get("object_type") or row.get("object_type_rated") or "")).casefold()
+    if obj_type and obj_type not in _ORG_TYPES:
+        return False
+    rating_type = str(row.get("rating_type") or "")
+    rating_subtype = str(row.get("rating_subtype") or "")
+    rating_term = str(row.get("rating_term") or "")
+    if _is_short_term(rating_term, rating_type, rating_subtype):
+        return False
+    canon = canonical_rating_type(rating_type, rating_subtype).casefold()
+    return canon in ACCEPTED_SERIES
 
 
 def load_column_map(path: Path | str | None = None) -> dict:
@@ -108,8 +164,8 @@ def parse_csvs(
     date_formats = cfg.get("date_formats") or {}
     action_fmts = date_formats.get("action_date")
     agency = str(cfg.get("agency") or "Moody's")
-    end_date = str(cfg.get("end_date") or "2024-11-15")
-    default_rt = str(cfg.get("default_rating_type") or "LT Corporate Family Ratings")
+    end_date = str(cfg.get("end_date") or "").strip()
+    default_rt = str(cfg.get("default_rating_type") or CANON_CFR)
     default_sc = str(cfg.get("default_sec_class") or "Corporate")
 
     events: list[dict] = []
@@ -120,8 +176,21 @@ def parse_csvs(
             reader = csv.DictReader(handle)
             _validate_headers(reader.fieldnames, cols, path)
             for raw_row in reader:
+                obj_type = _resolve_field(raw_row, cols.get("object_type"))
+                rating_type = _resolve_field(raw_row, cols.get("rating_type")) or default_rt
+                rating_subtype = _resolve_field(raw_row, cols.get("rating_subtype"))
+                rating_term = _resolve_field(raw_row, cols.get("rating_term"))
+                probe = {
+                    "object_type": obj_type,
+                    "rating_type": rating_type,
+                    "rating_subtype": rating_subtype,
+                    "rating_term": rating_term,
+                }
+                if not series_ok(probe):
+                    continue
                 grade = _resolve_field(raw_row, cols.get("grade"))
-                if not grade or grade.casefold() in _EXCLUDED:
+                folded_grade = norm_space(grade).casefold().replace(" ", "")
+                if not grade or folded_grade in _EXCLUDED or "sf" in folded_grade or "(exp)" in folded_grade:
                     continue
                 notch = scale.notch(agency, grade)
                 if notch is None:
@@ -134,7 +203,7 @@ def parse_csvs(
                     continue
                 if end_date and action_date > end_date:
                     continue
-                rating_type = _resolve_field(raw_row, cols.get("rating_type")) or default_rt
+                canon_rt = canonical_rating_type(rating_type, rating_subtype)
                 event = {
                     "obligor_id": _resolve_field(raw_row, cols.get("obligor_id")),
                     "name": _resolve_field(raw_row, cols.get("name")),
@@ -143,11 +212,11 @@ def parse_csvs(
                     "action_date": action_date,
                     "grade": grade,
                     "notch": notch,
-                    "rating_type": rating_type,
-                    "rating_subtype": _resolve_field(raw_row, cols.get("rating_subtype")),
+                    "rating_type": canon_rt,
+                    "rating_subtype": rating_subtype,
                     "sec_class": _resolve_field(raw_row, cols.get("sec_class")) or default_sc,
                     "agency": agency,
-                    "series": rating_type,
+                    "series": canon_rt,
                 }
                 events.append(event)
     for pos, row in enumerate(events):
@@ -218,7 +287,27 @@ def link_events(events: list[dict], issuers: list[dict]) -> dict:
     }
 
 
-def test_window_note(column_map: Path | str | dict | None = None) -> str:
+def last_action_date(events: list[dict] | None) -> str:
+    dates = [str(ev.get("action_date") or ev.get("filed") or ev.get("filing_date") or "")[:10]
+             for ev in (events or ()) if isinstance(ev, dict)]
+    valid = [d for d in dates if len(d) == 10 and d[4] == "-" and d[7] == "-"]
+    return max(valid) if valid else ""
+
+
+def test_window_note(
+    column_map: Path | str | dict | None = None,
+    *,
+    events: list[dict] | None = None,
+    last_date: str | None = None,
+) -> str:
+    computed = (last_date or "").strip() or last_action_date(events)
+    if computed:
+        return (
+            f"Moody's test window ends {computed} "
+            "(last rating action date in 17g-7 data; histories are published with a lag)"
+        )
     cfg = column_map if isinstance(column_map, dict) else load_column_map(column_map)
-    window_end = str(cfg.get("test_window_end") or "2024-11")
-    return f"Moody's test window ends {window_end}"
+    window_end = str(cfg.get("test_window_end") or "").strip()
+    if window_end:
+        return f"Moody's test window ends {window_end}"
+    return "Moody's test window ends at the last rating action date in 17g-7 data (published with a lag)"

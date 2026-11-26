@@ -61,7 +61,7 @@ def _trim(d: Decimal) -> Decimal:
 
 def numbers_in(text: str) -> list[Decimal]:
     normalized = norm_space(text)
-    normalized = re.sub(r"(?<=[A-Za-z0-9])-(?=\d)", " ", normalized)
+    normalized = re.sub(r"(?<=[A-Za-z0-9%])-(?=\d)", " ", normalized)
     out = []
     for match in _NUM_TOKEN.finditer(normalized):
         value = Decimal(match.group("num").replace(",", ""))

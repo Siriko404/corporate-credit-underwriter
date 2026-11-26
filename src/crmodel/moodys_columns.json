@@ -1,17 +1,83 @@
 {
   "agency": "Moody's",
-  "end_date": "2024-11-15",
-  "test_window_end": "2024-11",
   "columns": {
-    "obligor_id": ["obligor_identifier", "obligor_id", "OBLIGOR_ID", "issuer_id", "ISSUER_ID", "entity_id", "MDY_ORG_ID"],
-    "name": ["obligor_name", "OBLIGOR_NAME", "issuer_name", "ISSUER_NAME", "entity_name", "ORG_NM"],
-    "lei": ["lei", "LEI", "legal_entity_identifier"],
-    "cik": ["central_index_key", "cik", "CIK", "sec_cik"],
-    "action_date": ["rating_action_date", "action_date", "ACTION_DATE", "rating_date", "RATING_DATE", "effective_date", "EFF_DT"],
-    "grade": ["rating", "RATING", "grade", "GRADE", "lt_rating", "RTG_TXT"],
-    "rating_type": ["rating_type", "RATING_TYPE", "class_desc", "RTG_CLASS_DESC"],
-    "rating_subtype": ["rating_sub_type", "rating_subtype", "RATING_SUBTYPE", "subtype", "RTG_SUBTYPE"],
-    "sec_class": ["sec_category", "sec_class", "SEC_CLASS", "sector", "INDUSTRY_SECTOR"]
+    "obligor_id": [
+      "obligor_identifier",
+      "obligor_id",
+      "OBLIGOR_ID",
+      "issuer_id",
+      "ISSUER_ID",
+      "entity_id",
+      "MDY_ORG_ID"
+    ],
+    "name": [
+      "obligor_name",
+      "OBLIGOR_NAME",
+      "issuer_name",
+      "ISSUER_NAME",
+      "entity_name",
+      "ORG_NM"
+    ],
+    "lei": [
+      "lei",
+      "LEI",
+      "legal_entity_identifier"
+    ],
+    "cik": [
+      "central_index_key",
+      "cik",
+      "CIK",
+      "sec_cik"
+    ],
+    "action_date": [
+      "rating_action_date",
+      "action_date",
+      "ACTION_DATE",
+      "rating_date",
+      "RATING_DATE",
+      "effective_date",
+      "EFF_DT"
+    ],
+    "grade": [
+      "rating",
+      "RATING",
+      "grade",
+      "GRADE",
+      "lt_rating",
+      "RTG_TXT"
+    ],
+    "rating_type": [
+      "rating_type",
+      "RATING_TYPE",
+      "class_desc",
+      "RTG_CLASS_DESC"
+    ],
+    "rating_subtype": [
+      "rating_sub_type",
+      "rating_subtype",
+      "RATING_SUBTYPE",
+      "subtype",
+      "RTG_SUBTYPE"
+    ],
+    "rating_term": [
+      "rating_type_term",
+      "RATING_TYPE_TERM",
+      "rating_term",
+      "RATING_TERM"
+    ],
+    "object_type": [
+      "object_type_rated",
+      "OBJECT_TYPE_RATED",
+      "object_type",
+      "OBJECT_TYPE"
+    ],
+    "sec_class": [
+      "sec_category",
+      "sec_class",
+      "SEC_CLASS",
+      "sector",
+      "INDUSTRY_SECTOR"
+    ]
   },
   "default_rating_type": "LT Corporate Family Ratings",
   "default_sec_class": "Corporate"

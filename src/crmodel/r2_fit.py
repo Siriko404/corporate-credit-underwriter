@@ -16,7 +16,10 @@ import tempfile
 import time
 from pathlib import Path
 
-import joblib
+try:
+    import joblib
+except ImportError:  # pragma: no cover - optional when sklearn/joblib absent
+    joblib = None
 import numpy as np
 
 from . import gate, metrics, models, results, split
@@ -30,6 +33,7 @@ _FEATURES = (
     "ltd_ta", "td_ta", "size", "beta", "se",
 )
 _SLICE = "slice: not a result"
+_DEV = "validation, not a result"
 _ROOT = Path(__file__).resolve().parents[2]
 _SCALE = _ROOT / "skills" / "credit-review" / "data" / "scale.json"
 _BASE_KEYS = ("F0", "cat_exact", "cat_w1", "ADC", "off2plus", "log_loss7")
@@ -99,7 +103,8 @@ def _missing_names(value):
     return {part.strip() for part in text.split(";") if part.strip()}
 
 
-def _read_panel(path, agency):
+def _read_panel_meta(path, agency):
+    """Read lightweight metadata (cik, fy, filed, agency, notch) without parsing feature columns."""
     path = Path(path)
     if not path.is_file():
         raise InputError("panel is not a file")
@@ -114,20 +119,59 @@ def _read_panel(path, agency):
         for source in reader:
             if str(source.get("agency") or "").strip() != agency:
                 continue
-            missing = _missing_names(source.get("missing_inputs"))
             raw_cik = str(source.get("cik") or "").strip()
-            values = {}
-            for name in _FEATURES:
-                values[name] = None if name in missing else _float(source.get(name))
+            raw_notch = str(source.get("notch") or "").strip()
+            try:
+                notch_val = int(float(raw_notch)) if raw_notch else None
+            except ValueError:
+                notch_val = None
             rows.append({
                 "cik": raw_cik.zfill(10) if raw_cik.isdigit() else raw_cik,
-                "stock_key": _stock_key(source.get("stock_key")),
                 "filed": str(source.get("filing_date") or "").strip()[:10],
                 "fy": _int(source.get("fiscal_year")),
                 "agency": agency,
-                "notch": _int(source.get("notch")),
-                "features": values,
+                "notch": notch_val,
             })
+    return rows
+
+
+def _parse_panel_row(source, agency, fy):
+    """Parse one panel row including feature columns and notch."""
+    missing = _missing_names(source.get("missing_inputs"))
+    raw_cik = str(source.get("cik") or "").strip()
+    values = {}
+    for name in _FEATURES:
+        values[name] = None if name in missing else _float(source.get(name))
+    return {
+        "cik": raw_cik.zfill(10) if raw_cik.isdigit() else raw_cik,
+        "stock_key": _stock_key(source.get("stock_key")),
+        "filed": str(source.get("filing_date") or "").strip()[:10],
+        "fy": fy,
+        "agency": agency,
+        "notch": _int(source.get("notch")),
+        "features": values,
+    }
+
+
+def _read_panel(path, agency, *, max_fy=None):
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("panel is not a file")
+    rows = []
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise InputError("panel has no header")
+        needed = {"cik", "stock_key", "filing_date", "fiscal_year", "agency", "notch"}
+        if not needed <= set(reader.fieldnames):
+            raise InputError("panel is missing needed columns")
+        for source in reader:
+            if str(source.get("agency") or "").strip() != agency:
+                continue
+            fy = _int(source.get("fiscal_year"))
+            if max_fy is not None and fy > max_fy:
+                continue
+            rows.append(_parse_panel_row(source, agency, fy))
     return rows
 
 
@@ -251,6 +295,51 @@ def _choose_split(rows, agency):
     return None, None, candidates
 
 
+def choose_split_plan(meta_rows, agency):
+    """Single canonical split rule (r2_fit coverage minimums) used by every entry point."""
+    scoped = [r for r in (meta_rows or ()) if str(r.get("agency") or "").strip() == agency]
+    by_year = {}
+    for row in scoped:
+        fy = int(row["fy"])
+        by_year[fy] = by_year.get(fy, 0) + 1
+    per_year_counts = {str(y): by_year[y] for y in sorted(by_year)}
+    split_year, cov, candidates = _choose_split(scoped, agency)
+    if split_year is None:
+        return {
+            "agency": agency,
+            "status": "not_linked",
+            "reason": f"below split coverage minimums ({len(scoped)} rows across {len(by_year)} years)",
+            "split_year": None,
+            "train_years": [],
+            "val_years": [],
+            "test_years": [],
+            "per_year_counts": per_year_counts,
+            "counts": {"train": 0, "val": 0, "test": 0},
+            "coverage": None,
+            "candidates": {str(y): c for y, c in sorted(candidates.items())},
+        }
+    years = sorted(by_year)
+    train_all = [y for y in years if y <= split_year]
+    test_years = [y for y in years if y > split_year]
+    val_years = train_all[-1:] if len(train_all) >= 2 else []
+    train_years = train_all[:-1] if val_years else train_all
+    return {
+        "agency": agency,
+        "status": "locked",
+        "split_year": split_year,
+        "train_years": train_years,
+        "val_years": val_years,
+        "test_years": test_years,
+        "per_year_counts": per_year_counts,
+        "counts": {
+            "train": sum(by_year[y] for y in train_years),
+            "val": sum(by_year[y] for y in val_years),
+            "test": sum(by_year[y] for y in test_years),
+        },
+        "coverage": cov,
+    }
+
+
 def _slice_year(rows):
     years = sorted({row["fy"] for row in rows})
     for year in years:
@@ -335,21 +424,27 @@ def _write_artifacts(out, train, medians, y_train, agency, slice_marker=None):
     return paths
 
 
-def _consume_test(model_dir, panel_path, agency, split_year):
+def _consume_test(model_dir, panel_path, agency, split_year, *, lock_dir=None):
     from . import lock as shared_lock
+    if lock_dir is None or not str(lock_dir).strip():
+        raise InputError("full run requires --lock-dir (shared test-read lock directory)")
+    panel_hash = _sha256(panel_path)
+    target_lock_dir = Path(lock_dir)
+    lock_kwargs = {"agency": agency, "panel_sha256": panel_hash}
     try:
-        shared_lock.check_test_lock(model_dir)
+        shared_lock.check_test_lock(target_lock_dir, **lock_kwargs)
     except shared_lock.TestLockError as exc:
         raise TestAlreadyRead(
-            "test rows already read for this model dir; refusing a second read") from exc
+            "test rows already read for this agency and panel; refusing a second read") from exc
     test = [row for row in _read_panel(panel_path, agency)
             if row["fy"] > split_year]
-    shared_lock.record_test_read(model_dir, {
-        "panel_sha256": _sha256(panel_path),
+    payload = {
+        "panel_sha256": panel_hash,
         "agency": agency,
         "split_year": split_year,
         "test_rows": len(test),
-    })
+    }
+    shared_lock.record_test_read(target_lock_dir, payload, **lock_kwargs)
     return test
 
 
@@ -435,6 +530,8 @@ def _write_results_md(out, split_md, table_md):
 
 
 def _run_full(args, out, agency, rows, timing):
+    plan = choose_split_plan(rows, agency)
+    _write_json(out / "split_plan.json", plan)
     year, coverage, candidates = _choose_split(rows, agency)
     if year is None:
         payload = {
@@ -497,7 +594,7 @@ def _run_full(args, out, agency, rows, timing):
     _stage(timing, "lock", len(artifact_paths), start)
 
     start = time.monotonic()
-    test = _consume_test(out, Path(args.panel), agency, year)
+    test = _consume_test(out, Path(args.panel), agency, year, lock_dir=getattr(args, 'lock_dir', None))
     _stage(timing, "test_read", len(test), start)
 
     start = time.monotonic()
@@ -651,17 +748,149 @@ def _run_slice(args, out, agency, rows, timing):
     return 0
 
 
+def _available_models():
+    out = ["baseline", "ordered_probit"]
+    if models.HAS_SKLEARN:
+        out.append("random_forest")
+    return tuple(out)
+
+
+def _run_dev(args, out, agency, panel_path, timing):
+    """Fit on train years (fy <= split_year), score on held-out train year(s) only; never parse fy > split_year or touch test lock."""
+    start = time.monotonic()
+    meta_rows = _read_panel_meta(panel_path, agency)
+    plan = choose_split_plan(meta_rows, agency)
+    plan_out = dict(plan, dev=_DEV)
+    _write_json(out / "split_plan.json", plan_out)
+    if plan["status"] != "locked":
+        reason = plan.get("reason") or "below split coverage minimums"
+        _write_json(out / "coverage.json", {
+            "agency": agency, "rows": len(meta_rows), "ok": False, "dev": _DEV,
+            "minimums": _minimums(), "candidates": plan.get("candidates") or {}, "split_year": None,
+        })
+        _write_json(out / "timing.json", {"rows": len(meta_rows), "dev": _DEV, "stages": timing})
+        (out / "RESULTS-A.md").write_text(
+            f"# Model results ({_DEV})\n\n{args.agency}: not linked: {reason}\n",
+            encoding="utf-8", newline="\n",
+        )
+        print(f"below minimums: {agency}; {reason}", file=sys.stderr)
+        return 3
+
+    split_year = int(plan["split_year"])
+    dev_rows = _read_panel(panel_path, agency, max_fy=split_year)
+    _stage(timing, "read", len(dev_rows), start)
+
+    val_years = set(plan["val_years"])
+    train_years = set(plan["train_years"])
+    train_rows = [row for row in dev_rows if row["fy"] in train_years]
+    val_rows = [row for row in dev_rows if row["fy"] in val_years]
+    val_year = max(val_years) if val_years else split_year
+    test_year = min(plan["test_years"]) if plan["test_years"] else split_year + 1
+    if not train_rows or not val_rows:
+        print(f"below minimums: {agency}; empty train or validation split", file=sys.stderr)
+        return 3
+
+    start = time.monotonic()
+    medians = _medians(train_rows)
+    y_train = [row["notch"] for row in train_rows]
+    y_val = [row["notch"] for row in val_rows]
+    active_models = _available_models()
+    fitted = {name: _fit(name, train_rows, medians) for name in active_models}
+    _stage(timing, "fit", len(train_rows), start)
+
+    start = time.monotonic()
+    base = metrics.baseline(y_train, y_val)
+    train_window = _window(train_rows)
+    val_window = _window(val_rows)
+    build_date = _build_date()
+    counts = {}
+    for value in y_train:
+        counts[str(value)] = counts.get(str(value), 0) + 1
+    all_scores = {}
+    for name in active_models:
+        proba = _predict(fitted[name], val_rows, medians)
+        sc = metrics.scores(proba, y_val, y_train)
+        entry = {
+            "scores": base if name == "baseline" else _exportable(sc),
+            "n": len(val_rows),
+            "train_window": train_window,
+            "test_window": val_window,
+            "build_date": build_date,
+            "train_notch_counts": counts,
+        }
+        if name != "baseline":
+            entry["baseline"] = base
+        all_scores[(agency, name, _INPUT_SET)] = entry
+    candidates = [m for m in _CANDIDATES if m in active_models]
+    selected = max(
+        candidates,
+        key=lambda name: (
+            all_scores[(agency, name, _INPUT_SET)]["scores"]["F0"],
+            -all_scores[(agency, name, _INPUT_SET)]["scores"]["ADC"],
+        ),
+    )
+    _stage(timing, "validate", len(val_rows), start)
+
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp)
+        results.export(
+            all_scores, (selected, _INPUT_SET),
+            staging / "results_a.json", staging / "RESULTS-A-table.md",
+        )
+        payload = _read_json(staging / "results_a.json")
+        table_md = (staging / "RESULTS-A-table.md").read_text(encoding="utf-8")
+    payload["dev"] = _DEV
+    for row in payload.get("scores", []):
+        row["dev"] = _DEV
+    _write_json(out / "results_a.json", payload)
+    header = (
+        f"# Model results ({_DEV})\n\n"
+        f"Agency: {agency}\n"
+        f"Train window: {train_window}; Validation window: {val_window} "
+        f"(test year {test_year} untouched).\n\n"
+    )
+    (out / "RESULTS-A.md").write_text(header + table_md, encoding="utf-8", newline="\n")
+    _write_json(out / "scores.json", {
+        "agency": agency,
+        "dev": _DEV,
+        "train_years": sorted({r["fy"] for r in train_rows}),
+        "val_years": [val_year],
+        "untouched_test_years": [test_year],
+        "selected": {"model": selected, "set": _INPUT_SET},
+        "n": len(val_rows),
+    })
+    _stage(timing, "write", len(all_scores), start)
+    _write_json(out / "timing.json", {"rows": len(dev_rows), "dev": _DEV, "stages": timing})
+    print(_DEV)
+    return 0
+
+
 def _run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     agency = _AGENCY[args.agency]
+    panel_path = Path(args.panel)
     timing = {}
+    if getattr(args, "dev", False):
+        return _run_dev(args, out, agency, panel_path, timing)
+
+    # Require and check shared test lock BEFORE reading panel rows on full runs (Item 6 LOCK-REQUIRED)
+    if not args.slice:
+        from . import lock as shared_lock
+        lock_dir = getattr(args, "lock_dir", None)
+        if lock_dir is None or not str(lock_dir).strip():
+            raise InputError("full run requires --lock-dir (shared test-read lock directory)")
+        panel_hash = _sha256(panel_path) if panel_path.is_file() else ""
+        try:
+            shared_lock.check_test_lock(lock_dir, agency=agency, panel_sha256=panel_hash)
+        except shared_lock.TestLockError as exc:
+            raise TestAlreadyRead(
+                "test rows already read for this agency and panel; refusing a second read") from exc
+
     start = time.monotonic()
-    rows = _read_panel(Path(args.panel), agency)
+    rows = _read_panel(panel_path, agency)
     _stage(timing, "read", len(rows), start)
-    if not args.slice and (out / "test_read.json").is_file():
-        raise TestAlreadyRead(
-            "test rows already read for this model dir; refusing a second read")
     if not rows:
         _write_json(out / "coverage.json", {
             "agency": agency, "rows": 0, "ok": False,
@@ -675,13 +904,19 @@ def _run(args):
     return _run_full(args, out, agency, rows, timing)
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description="R2 model fit runner")
     parser.add_argument("--panel", required=True)
     parser.add_argument("--agency", required=True, choices=tuple(_AGENCY))
     parser.add_argument("--out", required=True)
     parser.add_argument("--slice", action="store_true")
-    args = parser.parse_args(argv)
+    parser.add_argument("--dev", action="store_true")
+    parser.add_argument("--lock-dir", default=None)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     errors = (InputError, TestAlreadyRead, OSError, ValueError, KeyError,
               csv.Error, json.JSONDecodeError)
     try:
