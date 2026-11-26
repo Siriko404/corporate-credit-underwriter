@@ -21,13 +21,17 @@ ALLOWED = (
 _MIN_INTERVAL = 0.5
 _BACKOFF = (2, 4, 8)
 _SETUP = (
-    "Set SEC_CONTACT or add ~/.config/credit-review/contact.txt with your real name and email "
-    "(no placeholders or example addresses)."
+    "Set SEC_CONTACT or add ~/.config/credit-review/contact.txt with a contact that includes "
+    "an email address (template text is refused)."
 )
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PLACEHOLDERS = (
-    "your name", "example.com", "example.org", "test@test", "<email>",
-    "user@domain", "changeme", "placeholder",
+    "your name", "<email>", "you@domain", "user@domain", "changeme", "placeholder",
+)
+_BLOCK_MARKERS = (
+    "request rate threshold exceeded",
+    "your request originates from an undeclared automated tool",
+    "undeclared automated tool",
 )
 
 
@@ -66,6 +70,14 @@ def _valid_contact(contact: str) -> bool:
         return False
     name = " ".join(parts[:-1]).strip().strip("\"'")
     return bool(name)
+
+
+def _block_marker(body: bytes) -> str | None:
+    text = body.decode("utf-8", "replace").lower()
+    for marker in _BLOCK_MARKERS:
+        if marker in text:
+            return marker
+    return None
 
 
 def load_contact(env: dict, home: Path) -> str:
@@ -116,9 +128,15 @@ class Client:
             self._throttle()
             try:
                 with self.opener.open(request, timeout=30) as response:
-                    return response.read()
+                    body = response.read()
+                marker = _block_marker(body)
+                if marker is not None:
+                    raise FetchError(f"SEC request blocked: {url} ({marker})")
+                return body
             except urllib.error.HTTPError as exc:
                 error = exc
+                if exc.code == 403:
+                    raise FetchError(f"SEC request refused (HTTP 403): {url}") from exc
                 if exc.code != 429 and not 500 <= exc.code < 600:
                     raise FetchError(f"SEC request failed: {url}") from exc
             except (urllib.error.URLError, http.client.HTTPException, OSError, EOFError) as exc:

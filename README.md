@@ -8,7 +8,7 @@ A reproducible, citation-checked public-filing credit review prototype for US no
 
 Run `python3 install.py` from the repository root. The installer places the `/credit-review` skill into Claude Code, opencode, and Codex agent directories. It needs Python 3.10+ and the standard library only. The optional rating model runs on the owner's machine only, in its own Python 3.12+ virtual environment; install its pinned requirements from `src/crmodel/requirements.txt` there.
 
-Set your own SEC contact before fetching filings: export `SEC_CONTACT` or put it on line 1 of `~/.config/credit-review/contact.txt`. Your contact is used only in the HTTP `User-Agent`; it is never printed, logged, or written to output.
+Set your SEC contact before fetching filings: export `SEC_CONTACT` or put it on line 1 of `~/.config/credit-review/contact.txt`. A project contact is accepted; SEC may refuse requests. Your contact is used only in the HTTP `User-Agent`; it is never printed, logged, or written to output.
 
 ## Run
 

@@ -78,7 +78,7 @@ def contact_file(home):
 def write_contact(home, text):
     contact = (text or "").strip()
     if not sec._valid_contact(contact):
-        raise ValueError("--contact needs a real name and email address (no placeholders)")
+        raise ValueError("--contact needs a contact with an email address (template text is refused)")
     path = contact_file(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
