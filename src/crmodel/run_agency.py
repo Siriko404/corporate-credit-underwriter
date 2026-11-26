@@ -274,17 +274,18 @@ def _build_panel_from_moodys(moodys_csv_path: Path, moodys_map: Path | None,
     return out_path, link_info, last_dt
 
 
-def _check_market_covariate(dsf_zip: Path | None, msi_parquet: Path | None,
+def _check_market_covariate(dsf_dir: Path | None, dsf_zip: Path | None, msi_parquet: Path | None,
                             out_dir: Path, market_check_fn=None) -> bool:
     """Return True if market-return covariate is available, False if r1_market trips vwretd check (exit 3)."""
     if market_check_fn is not None:
         rc = market_check_fn()
         return rc == 0
-    if dsf_zip is None or msi_parquet is None:
+    if dsf_dir is None or dsf_zip is None or msi_parquet is None:
         return True
     rc = r1_market.main([
+        "--dsf-dir", str(dsf_dir),
         "--dsf-zip", str(dsf_zip),
-        "--msi-parquet", str(msi_parquet),
+        "--msi", str(msi_parquet),
         "--out", str(out_dir / "market"),
     ])
     return rc == 0
@@ -403,6 +404,7 @@ def run_agency(
         shared_lock.check_test_lock(lock_dir, agency=agency_label, panel_sha256=panel_hash)
 
     market_ok = _check_market_covariate(
+        Path(dsf_dir) if dsf_dir else None,
         Path(dsf_zip) if dsf_zip else None,
         Path(msi_parquet) if msi_parquet else None,
         out,
