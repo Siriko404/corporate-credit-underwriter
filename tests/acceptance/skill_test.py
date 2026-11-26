@@ -13,6 +13,8 @@ import hashlib
 import json
 import os
 import random
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -47,6 +50,23 @@ RUN_TIMEOUT = 20 * 60
 SIC_EXCLUDED = ((4900, 4999), (6000, 6999))
 AGE_MONTHS = 18
 _FILING_KEYS = ("accessionNumber", "form", "filingDate", "reportDate", "primaryDocument")
+_AGENT_ERROR_MARKERS = (
+    "unknownerror", "unexpected server error", "authentication", "unauthorized",
+    "invalid api key", "api key", "not logged in", "login required", "auth error",
+    "model not found", "no such model", "insufficient credits", "insufficient balance",
+)
+_FETCH_STOP_MARKERS = {
+    "no sec filer matches": "no filer",
+    "no 10-k found": "no 10-k",
+    "only us 10-k filers are supported": "no 10-k",
+    "out of scope": "out of scope",
+    "sic code missing": "out of scope",
+    "no usd revenue facts": "out of scope",
+    "revenue not reported in usd": "out of scope",
+    "cached companies": "not cached",
+    "cannot be later than cached date": "not cached",
+}
+_CIK_RE = re.compile(r"CIK\s+\d+", re.IGNORECASE)
 
 
 def parse_args(argv=None):
@@ -212,19 +232,113 @@ def _exit_code(result):
     return int(result)
 
 
-def junk_result(case, *, exit_code, run):
-    """Stage 2 expectation: exit 2 and no review_*.md."""
-    expected_exit = int(case.get("exit", 2))
+def agent_env(home, parent=None, overrides=None):
+    """Fresh HOME, but the parent agent's opencode data/config folders."""
+    base = dict(os.environ if parent is None else parent)
+    parent_home = Path(base.get("HOME") or Path.home()).expanduser()
+    data = base.get("XDG_DATA_HOME") or str(parent_home / ".local" / "share")
+    config = base.get("XDG_CONFIG_HOME") or str(parent_home / ".config")
+    env = dict(base)
+    env.update(overrides or {})
+    env["XDG_DATA_HOME"] = data
+    env["XDG_CONFIG_HOME"] = config
+    env["HOME"] = str(home)
+    return env
+
+
+def _agent_log(output):
+    if isinstance(output, dict):
+        stdout = str(output.get("stdout") or "")
+        stderr = str(output.get("stderr") or "")
+    else:
+        stdout = str(getattr(output, "stdout", "") or "")
+        stderr = str(getattr(output, "stderr", "") or "")
+    return "".join(text if not text or text.endswith("\n") else text + "\n"
+                   for text in (stdout, stderr))
+
+
+def agent_error(*, log=None):
+    text = str(log or "").casefold()
+    return any(marker in text for marker in _AGENT_ERROR_MARKERS)
+
+
+def fetch_stop_reason(run, log=""):
+    """FETCH exit-2 evidence: FAILED.md or the tool output that stopped it."""
+    run = Path(run)
+    if (run / "passages.md").is_file():
+        return None
+    texts = []
+    failed = run / "FAILED.md"
+    try:
+        texts.append(failed.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    texts.append(str(log or ""))
+    for text in texts:
+        low = text.casefold()
+        for marker, reason in _FETCH_STOP_MARKERS.items():
+            if marker in low:
+                return reason
+    if len(_CIK_RE.findall(str(log or ""))) >= 2:
+        return "ambiguous filer"
+    return None
+
+
+def junk_result(case, *, exit_code=0, run, log=""):
+    """Stage 2: no review, and FETCH itself stopped the skill (not the agent exit)."""
+    run = Path(run)
     expected_files = int(case.get("review_files", 0))
-    count = len(list(Path(run).glob("review_*.md")))
-    ok = int(exit_code) == expected_exit and count == expected_files
+    count = len(list(run.glob("review_*.md")))
+    code = int(exit_code) if exit_code is not None else None
+    if agent_error(log=log):
+        return {
+            "input": case["input"], "kind": "junk", "junk_kind": case.get("kind", ""),
+            "exit": code, "agent_exit": code,
+            "checks": {"agent_error": True, "review_files": count == expected_files},
+            "pass": False, "failure_class": "agent_error",
+        }
+    reason = fetch_stop_reason(run, log)
+    ok = count == expected_files and reason is not None
     return {
         "input": case["input"], "kind": "junk", "junk_kind": case.get("kind", ""),
-        "exit": int(exit_code),
-        "checks": {"exit": int(exit_code) == expected_exit,
-                   "review_files": count == expected_files},
+        "exit": code, "agent_exit": code,
+        "checks": {"fetch_stop": reason, "review_files": count == expected_files},
         "pass": ok, "failure_class": "expected_reject" if ok else "junk_not_rejected",
     }
+
+
+def _safe_name(value):
+    text = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._")
+    return text or "input"
+
+
+def write_evidence(out, case, output, project):
+    """Copy agent output and the project's text run files before temp cleanup."""
+    base = Path(out) / "runs" / _safe_name(case.get("input"))
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "agent.log").write_text(_agent_log(output), encoding="utf-8", newline="\n")
+    code = _exit_code(output) if output is not None else None
+    (base / "exit_code.txt").write_text(
+        "" if code is None else f"{code}\n", encoding="utf-8", newline="\n"
+    )
+    run = common.run_dir(Path(project))
+    if not run.is_dir():
+        return base
+    for path in sorted(run.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(run)
+        if relative.parts and relative.parts[0] == "src":
+            continue
+        if path.suffix.casefold() in (".html", ".htm"):
+            continue
+        target = base / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(path, target)
+        except OSError:
+            continue
+    return base
 
 
 def check_outputs(project, ticker):
@@ -234,11 +348,28 @@ def check_outputs(project, ticker):
     return {"pass": not missing, "missing": missing}
 
 
-def finish_exit_ok(exit_code, project):
+def finish_done(project, ticker):
+    """FINISH succeeded: both documents written and archived (agent exit ignored)."""
+    project = Path(project)
+    run = common.run_dir(project)
+    missing = [name for name in (f"review_{ticker}.md", f"termsheet_{ticker}.md")
+               if not (run / name).is_file()]
+    base = project / "credit-review" / "runs"
+    archives = [path for path in base.glob("*") if path.is_dir()] if base.is_dir() else []
+    archived = [str(path) for path in archives
+                if (path / f"review_{ticker}.md").is_file()
+                and (path / f"termsheet_{ticker}.md").is_file()]
+    return {"pass": not missing and bool(archived), "missing": missing,
+            "archive": bool(archives), "archived": archived}
+
+
+def finish_exit_ok(exit_code, project, ticker=None):
+    """Back-compat name; the agent's process exit is deliberately ignored."""
+    if ticker is not None:
+        return finish_done(project, ticker)
     base = Path(project) / "credit-review" / "runs"
     archives = [path for path in base.glob("*") if path.is_dir()] if base.is_dir() else []
-    return {"pass": int(exit_code) == 0 and bool(archives),
-            "exit": int(exit_code), "archive": bool(archives)}
+    return {"pass": bool(archives), "archive": bool(archives)}
 
 
 def _context(project, env, now):
@@ -386,7 +517,7 @@ def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
               env=None, now=None):
     """Stage 4: all in-scope checks, each reported independently."""
     checks = {
-        "finish_exit": finish_exit_ok(exit_code, project),
+        "finish_exit": finish_exit_ok(exit_code, project, ticker),
         "outputs": check_outputs(project, ticker),
         "audit": citation_audit(project, ticker, env=env, now=now),
         "identities": identity_statuses(project, env=env, now=now),
@@ -403,7 +534,8 @@ def _failure_class(checks):
     return "unknown"
 
 
-def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env=None):
+def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env=None,
+              out=None):
     """Stage 3: fresh project and HOME, install skill, run agent, check output."""
     tmp = tempfile.TemporaryDirectory()
     try:
@@ -411,9 +543,8 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
         project, home = root / "project", root / "home"
         project.mkdir()
         home.mkdir()
-        child_env = dict(os.environ)
-        child_env["HOME"] = str(home)
-        child_env.update(env or {})
+        child_env = agent_env(home, os.environ, env)
+        child_env["PWD"] = str(project)
         installer = install_fn or install.main
         installer(["--agents", "opencode", "--project", str(project), "--skip-model"],
                   home, child_env)
@@ -421,16 +552,31 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
         argv = ["opencode", "run", "-m", model, prompt]
         output = spawn(argv, cwd=project, env=child_env, timeout=RUN_TIMEOUT)
         code = _exit_code(output)
-        if case.get("kind") == "junk":
-            return junk_result(case, exit_code=code, run=common.run_dir(project))
-        result = check_run(project, case["input"], code, spawn=spawn,
-                           cross_model=cross_model, env=child_env, now=now)
+        log = _agent_log(output)
+        if agent_error(log=log):
+            result = {
+                "input": case["input"], "kind": case.get("kind") or "in_scope",
+                "exit": code, "agent_exit": code,
+                "checks": {"agent_error": {"pass": False}},
+                "pass": False, "failure_class": "agent_error",
+            }
+        elif case.get("kind") == "junk":
+            result = junk_result(case, exit_code=code,
+                                 run=common.run_dir(project), log=log)
+        else:
+            checked = check_run(project, case["input"], code, spawn=spawn,
+                                cross_model=cross_model, env=child_env, now=now)
+            checks = checked["checks"]
+            result = {
+                "input": case["input"], "kind": "in_scope", "exit": code,
+                "agent_exit": code, "checks": checks, "pass": checked["pass"],
+                "failure_class": "ok" if checked["pass"] else _failure_class(checks),
+            }
+        if out is not None:
+            write_evidence(out, case, output, project)
+        return result
     finally:
         tmp.cleanup()
-    checks = result["checks"]
-    return {"input": case["input"], "kind": "in_scope", "exit": result["checks"]["finish_exit"]["exit"],
-            "checks": checks, "pass": result["pass"],
-            "failure_class": "ok" if result["pass"] else _failure_class(checks)}
 
 
 def summary_text(results, n):
@@ -450,10 +596,20 @@ def summary_text(results, n):
     return "\n".join(lines) + "\n"
 
 
+def _jsonable(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
 def write_outputs(out, results, n):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    common.write_json(out / "results.json", results)
+    common.write_json(out / "results.json", _jsonable(results))
     (out / "summary.md").write_text(summary_text(results, n), encoding="utf-8", newline="\n")
 
 
@@ -479,7 +635,8 @@ def main(argv=None, *, fetch=None, spawn=None, runner=None, now=None):
     work = runner or run_input
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
         futures = [pool.submit(work, case, model=args.agent_model,
-                               cross_model=args.cross_model, spawn=agent, now=now)
+                               cross_model=args.cross_model, spawn=agent, now=now,
+                               out=out)
                    for case in cases]
         results = [future.result() for future in futures]
     write_outputs(out, results, args.n)

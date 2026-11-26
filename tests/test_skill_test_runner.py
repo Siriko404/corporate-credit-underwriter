@@ -5,12 +5,16 @@ No network, no agent: the SEC fetch and the agent spawn are always stubbed.
 import contextlib
 import io
 import json
+import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TESTS = Path(__file__).resolve().parent
@@ -220,17 +224,161 @@ class JunkTest(unittest.TestCase):
         case = skill_test.load_junk()[0]
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            good = skill_test.junk_result(case, exit_code=2, run=run)
+            (run / "FAILED.md").write_text(
+                "step: fetch\nreason: No SEC filer matches ZZZZQX.\n", encoding="utf-8"
+            )
+            good = skill_test.junk_result(case, exit_code=0, run=run)
             self.assertTrue(good["pass"])
             self.assertEqual(good["failure_class"], "expected_reject")
-            for exit_code, reason in ((0, "junk_not_rejected"), (1, "junk_not_rejected")):
-                bad = skill_test.junk_result(case, exit_code=exit_code, run=run)
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            for exit_code in (0, 1, 2):
+                bad = skill_test.junk_result(case, exit_code=exit_code, run=empty)
                 self.assertFalse(bad["pass"])
-                self.assertEqual(bad["failure_class"], reason)
+                self.assertEqual(bad["failure_class"], "junk_not_rejected")
             (run / "review_TEST.md").write_text("bad", encoding="utf-8")
-            bad = skill_test.junk_result(case, exit_code=2, run=run)
+            bad = skill_test.junk_result(case, exit_code=0, run=run)
             self.assertFalse(bad["pass"])
             self.assertEqual(bad["failure_class"], "junk_not_rejected")
+
+    def test_junk_pass_from_fetch_evidence_not_agent_exit(self):
+        case = skill_test.load_junk()[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            text = "Out of scope: financial or utility SIC 6020\n"
+            passed = skill_test.junk_result(case, exit_code=0, run=run, log=text)
+            self.assertTrue(passed["pass"], passed)
+            self.assertEqual(passed["checks"]["fetch_stop"], "out of scope")
+            # An agent exit of 2 is not evidence that FETCH stopped the skill.
+            silent = skill_test.junk_result(case, exit_code=2, run=run, log="")
+            self.assertFalse(silent["pass"], silent)
+
+
+class RunInputTest(unittest.TestCase):
+    @staticmethod
+    def _junk_spawn(captured=None, text="Out of scope: financial or utility SIC 6020"):
+        def spawn(argv, *, cwd, env=None, timeout=None):
+            if captured is not None:
+                captured.append((dict(env or {}), str(cwd)))
+            run = common.run_dir(Path(cwd))
+            run.mkdir(parents=True, exist_ok=True)
+            (run / "FAILED.md").write_text(
+                f"step: fetch\nreason: {text.strip()}\n", encoding="utf-8"
+            )
+            return {"exit": 0, "stdout": text, "stderr": ""}
+        return spawn
+
+    def test_agent_gets_fresh_home_and_parent_xdg(self):
+        case = dict(skill_test.load_junk()[1], kind="junk")
+        parent = {
+            "HOME": "/parent/home",
+            "XDG_DATA_HOME": "/parent/.local/share",
+            "XDG_CONFIG_HOME": "/parent/.config",
+            "PATH": os.environ.get("PATH", ""),
+        }
+        captured = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, parent, clear=True):
+                result = skill_test.run_input(
+                    case, model="agent", cross_model="cross",
+                    spawn=self._junk_spawn(captured), install_fn=lambda *a, **k: 0,
+                    out=Path(tmp) / "out",
+                )
+        self.assertTrue(result["pass"], result)
+        env, cwd = captured[0]
+        self.assertEqual(env["XDG_DATA_HOME"], parent["XDG_DATA_HOME"])
+        self.assertEqual(env["XDG_CONFIG_HOME"], parent["XDG_CONFIG_HOME"])
+        self.assertNotEqual(env["HOME"], parent["HOME"])
+        self.assertTrue(env["HOME"])
+        self.assertEqual(env["PWD"], cwd)
+
+    def test_agent_xdg_derived_from_parent_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = skill_test.agent_env(Path(tmp) / "home", {"HOME": "/parent"})
+        self.assertEqual(env["XDG_DATA_HOME"], "/parent/.local/share")
+        self.assertEqual(env["XDG_CONFIG_HOME"], "/parent/.config")
+
+    def test_evidence_copied_before_cleanup(self):
+        case = {"kind": "in_scope", "input": "F0"}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+
+            def spawn(argv, *, cwd, env=None, timeout=None):
+                run = common.run_dir(Path(cwd))
+                run.mkdir(parents=True, exist_ok=True)
+                for name, text in (
+                    ("passages.md", "P1 passage\n"),
+                    ("rows.json", '{"rows": []}\n'),
+                    ("checked.json", "{}\n"),
+                    ("review_F0.md", "review\n"),
+                    ("termsheet_F0.md", "termsheet\n"),
+                    ("FAILED.md", "step: finish\nreason: x\n"),
+                    ("run.log", "run log\n"),
+                ):
+                    (run / name).write_text(text, encoding="utf-8")
+                (run / "src").mkdir()
+                (run / "src" / "big.html").write_text("<html>large</html>", encoding="utf-8")
+                return {"exit": 7, "stdout": "agent-out\n", "stderr": "agent-err\n"}
+
+            skill_test.run_input(
+                case, model="agent", cross_model="cross", spawn=spawn,
+                install_fn=lambda *a, **k: 0, out=out,
+            )
+            base = out / "runs" / "F0"
+            log = (base / "agent.log").read_text(encoding="utf-8")
+            self.assertIn("agent-out", log)
+            self.assertIn("agent-err", log)
+            self.assertEqual((base / "exit_code.txt").read_text(encoding="utf-8").strip(), "7")
+            for name in ("passages.md", "rows.json", "checked.json", "review_F0.md",
+                         "termsheet_F0.md", "FAILED.md", "run.log"):
+                self.assertTrue((base / name).is_file(), name)
+            self.assertFalse((base / "src").exists())
+
+    def test_agent_error_is_not_finish_exit(self):
+        case = {"kind": "in_scope", "input": "F0"}
+        text = "Error: UnknownError: Unexpected server error from the provider\n"
+
+        def spawn(argv, *, cwd, env=None, timeout=None):
+            return {"exit": 0, "stdout": text, "stderr": ""}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = skill_test.run_input(
+                case, model="agent", cross_model="cross", spawn=spawn,
+                install_fn=lambda *a, **k: 0, out=Path(tmp) / "out",
+            )
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["failure_class"], "agent_error")
+        self.assertTrue(skill_test.agent_error(log="Error: Insufficient balance."))
+
+    def test_in_scope_pass_from_files_not_agent_exit(self):
+        pipe = _pipe.Pipeline()
+        try:
+            code, out, err = pipe.full()
+            assert code == 0, (out, err)
+            matching = [
+                {"kind": "covenant", "name": "leverage", "level": 4.75},
+                {"kind": "covenant", "name": "coverage", "level": 2.0},
+            ]
+
+            def spawn(argv, *, cwd, env=None, timeout=None):
+                project = Path(cwd)
+                if "READ step only" in argv[-1]:
+                    run = common.run_dir(project)
+                    common.write_json(run / "cross_rows.json", {"rows": matching})
+                    return {"exit": 0, "stdout": "", "stderr": ""}
+                shutil.copytree(pipe.project, project, dirs_exist_ok=True)
+                return {"exit": 9, "stdout": "agent finished\n", "stderr": ""}
+
+            with tempfile.TemporaryDirectory() as tmp:
+                result = skill_test.run_input(
+                    {"kind": "in_scope", "input": "KOP"}, model="agent",
+                    cross_model="cross", spawn=spawn, install_fn=lambda *a, **k: 0,
+                    now=pipe.now, env=pipe.env, out=Path(tmp) / "out",
+                )
+            self.assertTrue(result["pass"], result)
+            self.assertEqual(result["agent_exit"], 9)
+        finally:
+            pipe.close()
 
 
 class CheckTest(unittest.TestCase):
@@ -246,10 +394,11 @@ class CheckTest(unittest.TestCase):
         result = skill_test.check_outputs(self.pipe.project, "KOP")
         self.assertTrue(result["pass"], result)
         self.assertEqual(result["missing"], [])
-        exit_result = skill_test.finish_exit_ok(0, self.pipe.project)
+        # The agent's process exit is not the skill exit: files and archive decide.
+        exit_result = skill_test.finish_exit_ok(1, self.pipe.project, "KOP")
         self.assertTrue(exit_result["pass"], exit_result)
         self.assertTrue(exit_result["archive"])
-        self.assertFalse(skill_test.finish_exit_ok(1, self.pipe.project)["pass"])
+        self.assertFalse(skill_test.finish_done(self.pipe.project, "OTHER")["pass"])
         (self.pipe.run / "review_KOP.md").unlink()
         missing = skill_test.check_outputs(self.pipe.project, "KOP")
         self.assertFalse(missing["pass"])
@@ -384,6 +533,16 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(saved, results)
             summary = (out / "summary.md").read_text(encoding="utf-8")
             self.assertIn("in-scope pass 0/20; junk pass 1/5", summary)
+
+    def test_write_outputs_converts_decimal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            skill_test.write_outputs(
+                out, [{"kind": "in_scope", "input": "F0", "pass": True,
+                      "value": Decimal("4.75")}], 20
+            )
+            saved = json.loads((out / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved[0]["value"], "4.75")
 
 
 class MainTest(unittest.TestCase):
