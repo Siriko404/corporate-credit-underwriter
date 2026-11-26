@@ -40,7 +40,8 @@ def sanitize_response(raw: dict) -> dict:
     return out
 
 
-def run_grade(facts_path: Path, meta_path: Path, model_dir: Path, price_dir: Path | None = None) -> dict:
+def run_grade(facts_path: Path, meta_path: Path, model_dir: Path, price_dir: Path | None = None,
+              companyfacts: Path | None = None) -> dict:
     facts = json.loads(Path(facts_path).read_text(encoding="utf-8"))
     meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
     env = dict(os.environ)
@@ -48,7 +49,11 @@ def run_grade(facts_path: Path, meta_path: Path, model_dir: Path, price_dir: Pat
     if price_dir is not None:
         env["CREDIT_REVIEW_PRICE_DIR"] = str(price_dir)
     try:
-        raw = infer.grade(facts, meta, Path(model_dir), env)
+        if companyfacts is not None:
+            # Grade from the bulk SEC file on this machine with the training snapshot code (not the fetched facts).
+            raw = infer.grade_bulk(meta, Path(model_dir), env, Path(companyfacts))
+        else:
+            raw = infer.grade(facts, meta, Path(model_dir), env)
     except RuntimeError as exc:
         msg = str(exc)
         return {
@@ -83,12 +88,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-dir", type=Path, action="append", required=True,
                    help="one per agency; repeat for S&P, Moody's and Fitch")
     p.add_argument("--price-dir", type=Path, default=None)
+    p.add_argument("--companyfacts", type=Path, default=None,
+                   help="bulk SEC companyfacts.zip: grade with the training snapshot code instead of facts.json")
     return p
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    out = combine([run_grade(args.facts, args.meta, d, args.price_dir) for d in args.model_dir])
+    out = combine([run_grade(args.facts, args.meta, d, args.price_dir, args.companyfacts) for d in args.model_dir])
     print(json.dumps(out, sort_keys=True))
     return 0
 

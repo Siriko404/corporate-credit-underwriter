@@ -565,10 +565,19 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
     else:
         raise ValueError(f"unknown input set: {input_set}")
 
+    return _score(model_dir, meta, end, model_name, input_set, rows, raw_values, disclosure, as_of)
+
+
+def _score(model_dir, meta, end, model_name, input_set, rows, raw_values, disclosure, as_of, fill_all=False):
+    """Apply the selected model to one input vector (shared by grade and grade_bulk).
+
+    fill_all=True (grade_bulk, training parity): every absent input takes the training median, as r2_fit._matrix
+    did for every training row; each filled input is stated in the lines.
+    """
     market_missing = [
         name for name in _MARKET if _finite(raw_values.get(name)) is None
     ] if input_set == "set1" else []
-    if market_missing:
+    if market_missing and not fill_all:
         return _not_graded(market_missing)
 
     medians = _read_json(model_dir / "train_medians.json")
@@ -584,7 +593,7 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
         for name in names:
             if _finite(raw_values.get(name)) is None and name not in missing_noncritical:
                 missing_noncritical.append(name)
-    if len(missing_noncritical) > 1:
+    if len(missing_noncritical) > 1 and not fill_all:
         return _not_graded(missing_noncritical)
 
     imputed_lines = []
@@ -660,3 +669,86 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
             )
         lines.append(_CAVEAT)
     return _result("graded", lines, grades, imputed=missing_noncritical, as_of=as_of)
+
+
+_NO_COVERED_FILING = ("no first-filed 10-K for a fiscal year the licensed market data cover "
+                      "(licensed market data end {data_end})")
+
+
+def grade_bulk(meta: dict, model_dir: Path, env: dict, companyfacts_zip: Path) -> dict:
+    """Grade from the bulk SEC companyfacts file on this machine with the training panel's own code path.
+
+    The agent's fetched facts are not used: r2_panel.build_snapshots (first-filed 10-K snapshots, the panel's tag
+    rules and fallback tags) and build_panel._history (up to 3 first-filed years) give the input vector for the
+    latest fiscal year the licensed prices cover (Amendment 2). Absent inputs take the training median, as in
+    training, and are stated. Reasons: no CIK link or no licensed price row at all -> no licensed market data;
+    linked and priced but no first-filed 10-K in the covered window -> a different, stated reason.
+    """
+    from . import build_panel, r2_panel
+    model_dir = Path(model_dir)
+    model_name, input_set, rows = _selected(model_dir)
+    if input_set != "set1":
+        raise ValueError("grade_bulk serves the set1 model only")
+    prices = _prices(env)
+    data_end = _data_end(prices)
+    year = data_end[:4] if data_end else "?"
+    raw_cik = meta.get("cik")
+    if raw_cik in (None, ""):
+        return _not_graded(["cik"])
+    cik = str(int(str(raw_cik))).zfill(10)
+    end = str(meta.get("latest_fy_end") or meta.get("fy_end") or "")[:10] or (data_end or "")
+    docs = dict(r2_panel.iter_companyfacts(companyfacts_zip, [cik]))
+    doc = docs.get(cik)
+    snaps = r2_panel.build_snapshots(doc, r2_panel._tag_rules(), None) if doc else []
+    ever_linked = any(_stock_key(model_dir, prices, cik, d) for d in (end, data_end) if d)
+    windows = (prices.get("links") or {}).get(cik) or []
+    stocks = prices.get("stocks") or {}
+    any_price = any(stocks.get(str(w[0])) for w in windows) or bool(_permno(model_dir, cik) and stocks.get(_permno(model_dir, cik)))
+    chosen = None
+    for snap in sorted(snaps, key=lambda x: x["fy_end"], reverse=True):
+        day = snap["fy_end"].isoformat()
+        key = _stock_key(model_dir, prices, cik, day)
+        if key is None:
+            continue
+        ok, _ = _price_gap_status(prices, key, day)
+        if ok:
+            chosen = (snap, key)
+            break
+    if chosen is None:
+        if not windows and not _permno(model_dir, cik) or not any_price:
+            return _no_price(end, reason=_NO_LICENSED.format(year=year))
+        return _no_price(end, reason=_NO_COVERED_FILING.format(data_end=data_end))
+    snap, stock_key = chosen
+    first_rows, _prov = build_panel._first_filed(snap)
+    values = features.flat(first_rows)
+    filing = {"fy": snap["fy"], "fy_end": snap["fy_end"]}
+    history = build_panel._history(cik, filing, snaps, values)
+    history[-1]["stock_key"] = stock_key
+    fy_used = int(snap["fy"])
+    if (model_dir / "fy_means.json").is_file():
+        means_fy = _fy_means(model_dir, fy_used)
+        if means_fy is None:
+            return _not_graded([f"training-year mean of beta and se for FY{fy_used}"])
+    else:
+        means_fy = prices.get("fy_means") or {}
+    end_used = snap["fy_end"].isoformat()
+    local = dict(prices)
+    local["cpi"] = {**(prices.get("cpi") or {}), fy_used: _cpi_at(prices, end_used, fy_used)}
+    computed = features.set1(history, local)
+    pieces = computed["coverage_pieces"]
+    raw_values = {
+        "coverage_1": pieces[0], "coverage_2": pieces[1],
+        "coverage_3": pieces[2], "coverage_4": pieces[3],
+        "op_margin": computed["op_margin"], "ltd_ta": computed["ltd_ta"],
+        "td_ta": computed["td_ta"], "size": computed["size"],
+        "beta": computed["beta"], "se": computed["se"],
+    }
+    for name in ("beta", "se"):
+        mean = means_fy.get(name)
+        if raw_values[name] is not None and mean:
+            raw_values[name] /= float(mean)
+    as_of = _AS_OF.format(fy=fy_used, data_end=data_end)
+    result = _score(model_dir, meta, end, model_name, input_set, rows, raw_values,
+                    computed["disclosure"], as_of, fill_all=True)
+    result["source"] = "bulk SEC companyfacts, training snapshot code"
+    return result
