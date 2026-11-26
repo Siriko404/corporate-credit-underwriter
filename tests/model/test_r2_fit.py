@@ -1,4 +1,4 @@
-"""Synthetic tests for the R2 fit runner (Set 1, three models)."""
+"""Synthetic tests for the R2 fit runner (Set 1 panel, accounting-only default input set, three models)."""
 import csv
 import datetime as dt
 import json
@@ -31,7 +31,8 @@ SPLIT_YEAR = 2018
 FIRMS = 120
 EARLY_FIRMS = 40
 NOTCHES = (2, 6, 9, 12, 15, 18, 20)
-FEATURES = r2_fit._FEATURES
+FEATURES = r2_fit._FEATURE_SETS["set1"]
+ACCT = r2_fit._FEATURE_SETS["acct"]
 PANEL_FIELDS = [
     "cik", "stock_key", "filing_date", "fiscal_year", "agency", "notch",
     *FEATURES, "missing_size", "missing_beta", "missing_se", "missing_inputs",
@@ -101,7 +102,7 @@ def _write_panel(path, rows):
         writer.writerows(rows)
 
 
-def _run(panel, out, slice_mode=False, lock_dir=None):
+def _run(panel, out, slice_mode=False, lock_dir=None, extra=()):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     command = [
@@ -113,6 +114,7 @@ def _run(panel, out, slice_mode=False, lock_dir=None):
     else:
         target_lock = lock_dir if lock_dir is not None else Path(out)
         command.extend(["--lock-dir", str(target_lock)])
+    command.extend(extra)
     return subprocess.run(
         command, cwd=_ROOT, env=env, text=True, capture_output=True)
 
@@ -200,30 +202,32 @@ class FullFitTest(unittest.TestCase):
         self.assertEqual(len(list((self.out / "models").glob("*.joblib"))), 3)
         self.assertEqual(lock.verify(self.out)["commit"].__len__(), 40)
 
-    def test_cv_runs_on_training_years_before_test(self):
+    def test_model_chosen_on_validation_year_before_test(self):
         scores = self._payload("scores.json")
         self.assertEqual(scores["split_year"], SPLIT_YEAR)
-        self.assertEqual(len(scores["cv"]["folds"]), 1)
-        for fold in scores["cv"]["folds"]:
-            self.assertEqual(fold["year"], SPLIT_YEAR)
-            self.assertEqual(set(fold["models"]),
-                             {"baseline", "ordered_probit", "random_forest"})
-        self.assertEqual(set(scores["cv"]["mean"]),
-                         {"baseline", "ordered_probit", "random_forest"})
+        selection = scores["selection"]
+        self.assertEqual(selection["val_window"], f"{SPLIT_YEAR}-{SPLIT_YEAR}")
+        self.assertLess(int(selection["train_window"].split("-")[-1]), SPLIT_YEAR)
+        self.assertEqual(set(selection["scores"]), {"ordered_probit", "random_forest"})
+        self.assertEqual(scores["selected"]["model"], selection["selected"])
+        # the choice is written to split.json, which exists before the lock and the test read
+        split_payload = self._payload("split.json")
+        self.assertEqual(split_payload["selection"]["selected"], selection["selected"])
+        self.assertEqual(split_payload["input_set"], "acct")
         self.assertEqual(scores["audit"]["leaked"], 0)
         self.assertEqual(scores["audit"]["test_fit_calls"], 0)
         self.assertEqual(self._payload("timing.json")["stages"]["test_read"]["rows"],
                          (len(YEARS) - YEARS.index(SPLIT_YEAR) - 1) * FIRMS)
-        self.assertIn("CV ", self.proc.stdout)
-        self.assertIn("vs naive", self.proc.stdout)
+        self.assertIn("test_pass", scores)
 
     def test_artifacts_use_default_parameters_and_feature_order(self):
         for name in ("baseline", "ordered_probit", "random_forest"):
             payload = joblib.load(
-                self.out / "models" / f"{AGENCY}_{name}_set1.joblib")
-            self.assertEqual(payload["features"], list(FEATURES))
-            self.assertEqual(payload["train_medians"]["size"],
-                             self._payload("train_medians.json")["size"])
+                self.out / "models" / f"{AGENCY}_{name}_acct.joblib")
+            self.assertEqual(payload["features"], list(ACCT))
+            self.assertNotIn("size", payload["train_medians"])
+            self.assertEqual(payload["train_medians"]["td_ta"],
+                             self._payload("train_medians.json")["td_ta"])
             if name == "ordered_probit":
                 self.assertEqual(payload["model"].params, {})
             if name == "random_forest":
@@ -249,7 +253,7 @@ class FullFitTest(unittest.TestCase):
 
     def test_results_select_one_model_and_export_rows(self):
         payload = self._payload("results_a.json")
-        self.assertEqual(payload["selected"]["set"], "set1")
+        self.assertEqual(payload["selected"]["set"], "acct")
         self.assertIn(payload["selected"]["model"],
                       ("ordered_probit", "random_forest"))
         self.assertEqual(len(payload["scores"]), 3)
@@ -263,7 +267,7 @@ class FullFitTest(unittest.TestCase):
                          {"baseline", "ordered_probit", "random_forest"})
         timing = self._payload("timing.json")
         self.assertEqual(timing["rows"], len(self.rows))
-        for stage in ("read", "coverage", "cv", "fit", "lock", "test_read",
+        for stage in ("read", "select", "coverage", "fit", "lock", "test_read",
                       "test", "write"):
             self.assertIn(stage, timing["stages"])
             self.assertIn("seconds", timing["stages"][stage])
@@ -299,6 +303,89 @@ class FullFitTest(unittest.TestCase):
                             for line in result["lines"]))
         mapping = self._payload("cik_permno.json")
         self.assertEqual(mapping[cik], stock_key)
+
+
+class GradeWithoutPricesTest(unittest.TestCase):
+    """M4: the accounting-only model grades a current filer with no price data at all."""
+
+    def test_acct_model_grades_without_price_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = _panel_rows()
+            panel = root / "panel.csv"
+            _write_panel(panel, rows)
+            out = root / "model"
+            proc = _run(panel, out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            first = rows[0]
+            end = "2025-12-31"
+            facts = _facts(first["cik"], 2025, end)
+            meta = {"cik": first["cik"], "fy": 2025, "fy_end": end}
+            result = infer.grade(facts, meta, out, {"CREDIT_REVIEW_MODEL_DIR": str(out)})
+            self.assertEqual(result["state"], "graded", result["lines"])
+            self.assertFalse(any("no licensed price data" in line for line in result["lines"]))
+
+
+class Set1OptionTest(unittest.TestCase):
+    def test_set1_still_selectable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panel = root / "panel.csv"
+            _write_panel(panel, _panel_rows())
+            out = root / "model"
+            proc = _run(panel, out, extra=("--input-set", "set1"))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(list((out / "models").glob("*_set1.joblib"))), 3)
+
+
+class FilingOverlapTest(unittest.TestCase):
+    """M1: a late FY split-year filing after an early FY split+1 filing no longer stops the run."""
+
+    def test_overlap_purged_and_no_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = _panel_rows()
+            first_test = min(dt.date.fromisoformat(r["filing_date"]) for r in rows
+                             if int(r["fiscal_year"]) > SPLIT_YEAR)
+            late = [r for r in rows if int(r["fiscal_year"]) == SPLIT_YEAR][:3]
+            for row in late:
+                row["filing_date"] = (first_test + dt.timedelta(days=30)).isoformat()
+            panel = root / "panel.csv"
+            _write_panel(panel, rows)
+            with self.assertRaises(AssertionError):
+                r2_fit.split.temporal(
+                    [{"fy": int(r["fiscal_year"]), "filed": r["filing_date"]} for r in rows],
+                    SPLIT_YEAR)
+            out = root / "model"
+            proc = _run(panel, out)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            split_payload = json.loads((out / "split.json").read_text(encoding="utf-8"))
+            self.assertEqual(split_payload["purged_train_rows"], 3)
+            scores = json.loads((out / "scores.json").read_text(encoding="utf-8"))
+            self.assertEqual(scores["audit"]["leaked"], 0)
+
+
+class LabelEndTest(unittest.TestCase):
+    """M6: rows filed after the agency's last label date are dropped from every window."""
+
+    def test_rows_after_label_end_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = _panel_rows()
+            panel = root / "panel.csv"
+            _write_panel(panel, rows)
+            filed = sorted({dt.date.fromisoformat(r["filing_date"]) for r in rows
+                            if int(r["fiscal_year"]) == YEARS[-1]})
+            cut = filed[-2]  # drops the last filing date only; test rows stay above the floor
+            after = sum(1 for r in rows if dt.date.fromisoformat(r["filing_date"]) > cut)
+            self.assertGreater(after, 0)
+            out = root / "model"
+            proc = _run(panel, out, extra=("--label-end", cut.isoformat()))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(f"dropped {after} rows filed after it", proc.stderr)
+            timing = json.loads((out / "timing.json").read_text(encoding="utf-8"))
+            self.assertEqual(timing["stages"]["test_read"]["rows"],
+                             (len(YEARS) - YEARS.index(SPLIT_YEAR) - 1) * FIRMS - after)
 
 
 class SliceTest(unittest.TestCase):

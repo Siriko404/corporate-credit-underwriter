@@ -29,6 +29,14 @@ MARKET_UNAVAILABLE_NOTE = (
     "Market-return covariate unavailable (r1_market vwretd check failed); "
     "model run without market-return covariate."
 )
+MARKET_NOT_CHECKED_NOTE = (
+    "Market-return covariate not checked (no daily price inputs given); "
+    "model run without market-return covariate."
+)
+ACCT_INPUTS_NOTE = (
+    "Model inputs: accounting only (interest coverage pieces, operating margin, "
+    "long-term and total debt to assets); no market inputs, so any current filer can be graded."
+)
 TestLockError = shared_lock.TestLockError
 
 
@@ -76,6 +84,20 @@ def _load_panel_meta(panel_path: Path, agency_label: str) -> list[dict]:
             "notch": int(notch) if notch is not None and str(notch).strip() else None,
         })
     return meta
+
+
+def _moodys_file_date(path) -> str:
+    """Publication date of the Moody's history files (leading YYYYMMDD in the file names), or ""."""
+    if not path:
+        return ""
+    base = Path(path)
+    names = [p.name for p in base.iterdir()] if base.is_dir() else [base.name]
+    dates = []
+    for name in names:
+        head = name[:8]
+        if len(head) == 8 and head.isdigit():
+            dates.append(f"{head[:4]}-{head[4:6]}-{head[6:8]}")
+    return min(dates) if dates else ""
 
 
 def plan_split(meta_rows: list[dict], agency_key: str) -> dict:
@@ -165,6 +187,7 @@ def build_fit_argv(
     out_dir: Path | str,
     dev: bool = False,
     lock_dir: Path | str | None = None,
+    label_end: str | None = None,
 ) -> list[str]:
     """Build r2_fit.main argv matching r2_fit.build_parser()."""
     argv = [
@@ -172,6 +195,8 @@ def build_fit_argv(
         "--agency", str(agency),
         "--out", str(out_dir),
     ]
+    if label_end:
+        argv.extend(["--label-end", str(label_end)])
     if dev:
         argv.append("--dev")
     elif lock_dir is not None:
@@ -281,7 +306,7 @@ def _check_market_covariate(dsf_dir: Path | None, dsf_zip: Path | None, msi_parq
         rc = market_check_fn()
         return rc == 0
     if dsf_dir is None or dsf_zip is None or msi_parquet is None:
-        return True
+        return False
     rc = r1_market.main([
         "--dsf-dir", str(dsf_dir),
         "--dsf-zip", str(dsf_zip),
@@ -410,14 +435,23 @@ def run_agency(
         out,
         market_check_fn=market_check_fn,
     )
+    market_checked = market_check_fn is not None or None not in (dsf_dir, dsf_zip, msi_parquet)
     if not market_ok:
-        extra_notes.append(MARKET_UNAVAILABLE_NOTE)
+        extra_notes.append(MARKET_UNAVAILABLE_NOTE if market_checked else MARKET_NOT_CHECKED_NOTE)
 
     # Step 1: inspect metadata only and write split_plan.json BEFORE reading test rows
     meta_rows = _load_panel_meta(panel_path, agency_label)
+    label_end = None
     if agency_key == "moodys":
-        last_dt = moodys_last_date or moodys_csv.last_action_date(meta_rows)
+        file_dt = _moodys_file_date(moodys_csv_path)
+        known = [d for d in (moodys_last_date, file_dt) if d]
+        label_end = min(known) if known else None
+        if label_end:
+            meta_rows = [r for r in meta_rows if not r.get("filed") or str(r["filed"])[:10] <= label_end]
+        last_dt = label_end or moodys_csv.last_action_date(meta_rows)
         extra_notes.insert(0, moodys_csv.test_window_note(moodys_map, last_date=last_dt))
+        if label_end:
+            extra_notes.insert(1, f"Moody's rows filed after {label_end} dropped (no known grade after the data end).")
 
     if len(meta_rows) < min_labels:
         reason = f"only {len(meta_rows)} linked labels (minimum {min_labels})"
@@ -453,8 +487,13 @@ def run_agency(
             out_dir=fit_dir,
             dev=dev,
             lock_dir=None if dev else lock_dir,
+            label_end=label_end,
         )
         f_rc = r2_fit.main(f_argv)
+        # r2_fit's default input set is accounting only: market notes do not apply to this fit.
+        extra_notes = [n for n in extra_notes
+                       if n not in (MARKET_UNAVAILABLE_NOTE, MARKET_NOT_CHECKED_NOTE)]
+        extra_notes.append(ACCT_INPUTS_NOTE)
         if f_rc == 2:
             raise TestLockError(f"r2_fit refused run for {agency_label} (exit 2)")
         if f_rc == 3:

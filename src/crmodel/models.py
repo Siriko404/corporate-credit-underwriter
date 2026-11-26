@@ -118,8 +118,16 @@ class Model:
     def _normalize(self, proba):
         mask = np.zeros(N_NOTCHES, dtype=bool)
         mask[self.seen_ - 1] = True
-        proba = np.where(mask, np.maximum(proba, 0), 0)
-        return proba / proba.sum(axis=1, keepdims=True)
+        proba = np.where(mask, np.maximum(np.nan_to_num(proba, nan=0.0, posinf=0.0, neginf=0.0), 0), 0)
+        total = proba.sum(axis=1, keepdims=True)
+        # A row with no mass on any seen notch (all mass outside the training notches, or a
+        # non-finite score) falls back to uniform over the seen notches instead of 0/0 = NaN.
+        empty = ~(total > 0)
+        if empty.any():
+            uniform = mask.astype(float) / mask.sum()
+            proba = np.where(empty, uniform, proba)
+            total = proba.sum(axis=1, keepdims=True)
+        return proba / total
 
     def params_digest(self):
         payload = {"params": self.params, "weights": _rounded(self._weights())}

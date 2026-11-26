@@ -394,6 +394,18 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
             if raw_values[name] is not None and mean:
                 raw_values[name] /= float(mean)
         disclosure = computed["disclosure"]
+    elif input_set == "acct":
+        # Accounting-only model: the seven Set 1 accounting inputs, no price data needed.
+        history = _history(facts, values, end)
+        computed = features.set1(history, None)
+        pieces = computed["coverage_pieces"]
+        raw_values = {
+            "coverage_1": pieces[0], "coverage_2": pieces[1],
+            "coverage_3": pieces[2], "coverage_4": pieces[3],
+            "op_margin": computed["op_margin"], "ltd_ta": computed["ltd_ta"],
+            "td_ta": computed["td_ta"],
+        }
+        disclosure = computed["disclosure"]
     elif input_set == "set2":
         raw_values = features.set2({"rows": [
             {"line": name, "value": value} for name, value in values.items()

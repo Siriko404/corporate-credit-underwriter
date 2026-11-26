@@ -1,4 +1,4 @@
-"""Fit the R2 rating models (naive, ordered probit, random forest) on the Set 1 panel."""
+"""Fit the R2 rating models (naive, ordered probit, random forest) on the Set 1 panel (accounting inputs by default)."""
 from __future__ import annotations
 
 import argparse
@@ -27,11 +27,29 @@ from . import gate, metrics, models, results, split
 _AGENCY = {"sp": "S&P", "moodys": "Moody's", "fitch": "Fitch"}
 _MODELS = ("baseline", "ordered_probit", "random_forest")
 _CANDIDATES = ("ordered_probit", "random_forest")
-_INPUT_SET = "set1"
-_FEATURES = (
-    "coverage_1", "coverage_2", "coverage_3", "coverage_4", "op_margin",
-    "ltd_ta", "td_ta", "size", "beta", "se",
-)
+_FEATURE_SETS = {
+    # BLM Set 1: accounting inputs plus three market inputs (size, beta, se) from licensed daily prices.
+    "set1": (
+        "coverage_1", "coverage_2", "coverage_3", "coverage_4", "op_margin",
+        "ltd_ta", "td_ta", "size", "beta", "se",
+    ),
+    # Accounting-only subset of Set 1: needs no price data, so any current 10-K filer can be graded.
+    "acct": (
+        "coverage_1", "coverage_2", "coverage_3", "coverage_4", "op_margin",
+        "ltd_ta", "td_ta",
+    ),
+}
+_DEFAULT_INPUT_SET = "acct"
+_INPUT_SET = _DEFAULT_INPUT_SET
+_FEATURES = _FEATURE_SETS[_INPUT_SET]
+
+
+def _use_input_set(name):
+    global _INPUT_SET, _FEATURES
+    if name not in _FEATURE_SETS:
+        raise InputError(f"unknown input set: {name}")
+    _INPUT_SET = name
+    _FEATURES = _FEATURE_SETS[name]
 _SLICE = "slice: not a result"
 _DEV = "validation, not a result"
 _ROOT = Path(__file__).resolve().parents[2]
@@ -366,6 +384,51 @@ def _window(rows):
     return f"{years[0]}-{years[-1]}" if years else ""
 
 
+def _label_end_filter(rows, label_end, agency):
+    """Drop rows filed after the agency's last label date: their grade is not known (M6)."""
+    if not label_end:
+        return rows
+    end = split._filed({"filed": label_end})
+    kept = [row for row in rows if split._filed(row) <= end]
+    print(f"label end {agency} {end.isoformat()}: dropped {len(rows) - len(kept)} rows filed after it",
+          file=sys.stderr)
+    return kept
+
+
+def _cutoff(train, later):
+    """Filing-date cutoff T separating train (filed < T) from the later window (filed >= T).
+
+    Fiscal-year windows overlap in filing date (a late FY t filing after an early FY t+1
+    filing). T is chosen from filing dates only, to drop the fewest rows on both sides;
+    ties keep more train rows. Returns None when the windows do not overlap.
+    """
+    import bisect
+    if not train or not later:
+        return None
+    t_dates = sorted(split._filed(row) for row in train)
+    l_dates = sorted(split._filed(row) for row in later)
+    if t_dates[-1] < l_dates[0]:
+        return None
+    candidates = sorted(set(t_dates) | set(l_dates) | {t_dates[-1] + dt.timedelta(days=1)})
+    best = None
+    for cut in candidates:
+        drops = (len(t_dates) - bisect.bisect_left(t_dates, cut)) + bisect.bisect_left(l_dates, cut)
+        key = (drops, -bisect.bisect_left(t_dates, cut))
+        if best is None or key < best[0]:
+            best = (key, cut)
+    return best[1]
+
+
+def _purge(train, later):
+    """Apply the cutoff (M1 embargo): returns kept train, kept later, train dropped, later dropped, T."""
+    cut = _cutoff(train, later)
+    if cut is None:
+        return list(train), list(later), 0, 0, None
+    kept_t = [row for row in train if split._filed(row) < cut]
+    kept_l = [row for row in later if split._filed(row) >= cut]
+    return kept_t, kept_l, len(train) - len(kept_t), len(later) - len(kept_l), cut
+
+
 def _stage(timing, name, rows, start):
     timing[name] = {"rows": int(rows), "seconds": round(time.monotonic() - start, 6)}
 
@@ -424,7 +487,7 @@ def _write_artifacts(out, train, medians, y_train, agency, slice_marker=None):
     return paths
 
 
-def _consume_test(model_dir, panel_path, agency, split_year, *, lock_dir=None):
+def _consume_test(model_dir, panel_path, agency, split_year, *, lock_dir=None, label_end=None):
     from . import lock as shared_lock
     if lock_dir is None or not str(lock_dir).strip():
         raise InputError("full run requires --lock-dir (shared test-read lock directory)")
@@ -436,7 +499,7 @@ def _consume_test(model_dir, panel_path, agency, split_year, *, lock_dir=None):
     except shared_lock.TestLockError as exc:
         raise TestAlreadyRead(
             "test rows already read for this agency and panel; refusing a second read") from exc
-    test = [row for row in _read_panel(panel_path, agency)
+    test = [row for row in _label_end_filter(_read_panel(panel_path, agency), label_end, agency)
             if row["fy"] > split_year]
     payload = {
         "panel_sha256": panel_hash,
@@ -529,6 +592,44 @@ def _write_results_md(out, split_md, table_md):
         split_md + "\n" + body, encoding="utf-8", newline="\n")
 
 
+def _validation_select(agency, train_rows, val_rows):
+    """Fit every model on the train years, score the validation year, choose the model there.
+
+    The choice is made before the test years are read and is never revisited on test scores.
+    A candidate that beats the naive baseline on all five pass-bar metrics is preferred;
+    ties and the no-pass case go to the higher F0, then the lower ADC.
+    """
+    medians = _medians(train_rows)
+    y_train = [row["notch"] for row in train_rows]
+    y_val = [row["notch"] for row in val_rows]
+    base = metrics.baseline(y_train, y_val)
+    val_scores = {}
+    for name in _CANDIDATES:
+        model = _fit(name, train_rows, medians)
+        val_scores[name] = metrics.scores(_predict(model, val_rows, medians), y_val, y_train)
+    gate_val = {}
+    passing = []
+    for name in _CANDIDATES:
+        ok, detail = gate.passes(agency, val_scores[name], base)
+        gate_val[name] = {"passed": bool(ok), "detail": detail}
+        if ok:
+            passing.append(name)
+    pool = passing or list(_CANDIDATES)
+    selected = max(pool, key=lambda name: (val_scores[name]["F0"], -val_scores[name]["ADC"]))
+    return selected, {
+        "selected": selected,
+        "rule": "validation year: prefer a candidate passing all 5 pass-bar metrics, then higher F0, then lower ADC",
+        "baseline": {key: base.get(key) for key in _BASE_KEYS},
+        "scores": {name: {key: val_scores[name].get(key) for key in gate.SCORE_KEYS}
+                   for name in _CANDIDATES},
+        "gate": gate_val,
+        "train_n": len(train_rows),
+        "val_n": len(val_rows),
+        "train_window": _window(train_rows),
+        "val_window": _window(val_rows),
+    }
+
+
 def _run_full(args, out, agency, rows, timing):
     plan = choose_split_plan(rows, agency)
     _write_json(out / "split_plan.json", plan)
@@ -551,14 +652,28 @@ def _run_full(args, out, agency, rows, timing):
         print(f"below minimums: {agency}; coverage report written", file=sys.stderr)
         return 3
 
+    # Model choice on the validation year (plan val_years), train years purged against it.
     start = time.monotonic()
-    split.temporal(rows, year)
-    train = [row for row in rows if row["fy"] <= year]
-    _stage(timing, "coverage", len(train), start)
+    train_years = set(plan["train_years"])
+    val_years = set(plan["val_years"])
+    train_only = [row for row in rows if row["fy"] in train_years]
+    val_rows = [row for row in rows if row["fy"] in val_years]
+    train_only, val_rows, purged_val, purged_val_later, _ = _purge(train_only, val_rows)
+    if not train_only or not val_rows:
+        print(f"below minimums: {agency}; empty train or validation split", file=sys.stderr)
+        return 3
+    selected, selection = _validation_select(agency, train_only, val_rows)
+    selection["purged_train_rows"] = purged_val
+    selection["purged_val_rows"] = purged_val_later
+    _stage(timing, "select", len(train_only) + len(val_rows), start)
 
+    # Final fit on train plus validation years, purged against the first test filing (M1).
     start = time.monotonic()
-    cv, folds = _cv(train, agency)
-    _stage(timing, "cv", len(train), start)
+    train_all = [row for row in rows if row["fy"] <= year]
+    later = [row for row in rows if row["fy"] > year]
+    train, later, purged_test, purged_later, cutoff = _purge(train_all, later)
+    split.temporal(train + later, year)
+    _stage(timing, "coverage", len(train), start)
 
     start = time.monotonic()
     medians = _medians(train)
@@ -571,20 +686,27 @@ def _run_full(args, out, agency, rows, timing):
     split_payload = {
         "agency": agency,
         "split_year": year,
+        "input_set": _INPUT_SET,
+        "features": list(_FEATURES),
         "coverage": coverage,
         "candidates": {str(key): value for key, value in candidates.items()},
         "minimums": _minimums(),
         "train_window": _window(train),
-        "folds": [{"fit_years": sorted({train[i]["fy"] for i in fit_idx}),
-                   "val_year": max(train[i]["fy"] for i in val_idx)}
-                  for fit_idx, val_idx in folds],
+        "purged_train_rows": purged_test,
+        "purged_test_rows": purged_later,
+        "filing_cutoff": cutoff.isoformat() if cutoff else None,
+        "selection": selection,
     }
     _write_json(out / "split.json", split_payload)
+    _write_json(out / "selection.json", selection)
     _stage(timing, "fit", len(train), start)
 
     split_md = _split_markdown(
         agency, year, coverage, candidates,
-        "Recorded before the locked test year was read.")
+        f"Model chosen on the validation year {selection['val_window']} before the locked test "
+        f"years were read: {selected} (input set {_INPUT_SET}: {', '.join(_FEATURES)}). "
+        f"Filing-date cutoff {cutoff.isoformat() if cutoff else 'none'} (fewest rows dropped): "
+        f"train rows filed on or after it dropped {purged_test}; test rows filed before it dropped {purged_later}.")
     (out / "RESULTS-A.md").write_text(
         split_md, encoding="utf-8", newline="\n")
 
@@ -594,17 +716,20 @@ def _run_full(args, out, agency, rows, timing):
     _stage(timing, "lock", len(artifact_paths), start)
 
     start = time.monotonic()
-    test = _consume_test(out, Path(args.panel), agency, year, lock_dir=getattr(args, 'lock_dir', None))
+    test = _consume_test(out, Path(args.panel), agency, year,
+                         lock_dir=getattr(args, 'lock_dir', None),
+                         label_end=getattr(args, 'label_end', None))
+    if cutoff is not None:
+        test = [row for row in test if split._filed(row) >= cutoff]
     _stage(timing, "test_read", len(test), start)
 
     start = time.monotonic()
-    fit_log = [{"step": "model", "rows": list(fit_idx)} for fit_idx, _ in folds]
-    audit = split.audit(train, test, folds, fit_log)
+    audit = split.audit(train, test, [], [])
     base = metrics.baseline(
         [row["notch"] for row in train], [row["notch"] for row in test])
     all_scores, base = _score_rows(
         agency, train, test, medians, fitted, base)
-    selected, gate_details = _select(agency, all_scores, base)
+    _, gate_details = _select(agency, all_scores, base)
     _stage(timing, "test", len(test), start)
 
     start = time.monotonic()
@@ -613,6 +738,13 @@ def _run_full(args, out, agency, rows, timing):
         results.export(
             all_scores, (selected, _INPUT_SET),
             out / "results_a.json", table_md)
+        verdict = gate_details[selected]
+        footer = (
+            f"\nTest verdict ({selected}, chosen on validation): "
+            + ("beats the naive baseline on all 5 pass-bar metrics."
+               if verdict["passed"] else verdict["detail"]) + "\n")
+        Path(table_md).write_text(
+            Path(table_md).read_text(encoding="utf-8") + footer, encoding="utf-8")
         _write_results_md(out, split_md, table_md)
     test_scores = {
         name: {
@@ -629,10 +761,11 @@ def _run_full(args, out, agency, rows, timing):
         "split_year": year,
         "coverage": coverage,
         "audit": audit,
-        "cv": cv,
+        "selection": selection,
         "test": test_scores,
         "selected": {"model": selected, "set": _INPUT_SET},
         "gate": gate_details,
+        "test_pass": bool(gate_details[selected]["passed"]),
         "n": len(test),
     })
     _stage(timing, "write", len(all_scores), start)
@@ -777,13 +910,15 @@ def _run_dev(args, out, agency, panel_path, timing):
         return 3
 
     split_year = int(plan["split_year"])
-    dev_rows = _read_panel(panel_path, agency, max_fy=split_year)
+    dev_rows = _label_end_filter(_read_panel(panel_path, agency, max_fy=split_year),
+                                 getattr(args, "label_end", None), agency)
     _stage(timing, "read", len(dev_rows), start)
 
     val_years = set(plan["val_years"])
     train_years = set(plan["train_years"])
     train_rows = [row for row in dev_rows if row["fy"] in train_years]
     val_rows = [row for row in dev_rows if row["fy"] in val_years]
+    train_rows, val_rows, purged_val, purged_val_later, _ = _purge(train_rows, val_rows)
     val_year = max(val_years) if val_years else split_year
     test_year = min(plan["test_years"]) if plan["test_years"] else split_year + 1
     if not train_rows or not val_rows:
@@ -822,8 +957,10 @@ def _run_dev(args, out, agency, panel_path, timing):
             entry["baseline"] = base
         all_scores[(agency, name, _INPUT_SET)] = entry
     candidates = [m for m in _CANDIDATES if m in active_models]
+    passing = [m for m in candidates
+               if gate.passes(agency, all_scores[(agency, m, _INPUT_SET)]["scores"], base)[0]]
     selected = max(
-        candidates,
+        passing or candidates,
         key=lambda name: (
             all_scores[(agency, name, _INPUT_SET)]["scores"]["F0"],
             -all_scores[(agency, name, _INPUT_SET)]["scores"]["ADC"],
@@ -858,6 +995,10 @@ def _run_dev(args, out, agency, panel_path, timing):
         "val_years": [val_year],
         "untouched_test_years": [test_year],
         "selected": {"model": selected, "set": _INPUT_SET},
+        "features": list(_FEATURES),
+        "passing": passing,
+        "purged_train_rows": purged_val,
+        "purged_val_rows": purged_val_later,
         "n": len(val_rows),
     })
     _stage(timing, "write", len(all_scores), start)
@@ -872,6 +1013,7 @@ def _run(args):
     agency = _AGENCY[args.agency]
     panel_path = Path(args.panel)
     timing = {}
+    _use_input_set(getattr(args, "input_set", None) or _DEFAULT_INPUT_SET)
     if getattr(args, "dev", False):
         return _run_dev(args, out, agency, panel_path, timing)
 
@@ -889,7 +1031,8 @@ def _run(args):
                 "test rows already read for this agency and panel; refusing a second read") from exc
 
     start = time.monotonic()
-    rows = _read_panel(panel_path, agency)
+    rows = _label_end_filter(_read_panel(panel_path, agency),
+                             getattr(args, "label_end", None), agency)
     _stage(timing, "read", len(rows), start)
     if not rows:
         _write_json(out / "coverage.json", {
@@ -912,6 +1055,9 @@ def build_parser():
     parser.add_argument("--slice", action="store_true")
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--lock-dir", default=None)
+    parser.add_argument("--input-set", default=_DEFAULT_INPUT_SET, choices=tuple(_FEATURE_SETS))
+    parser.add_argument("--label-end", default=None,
+                        help="YYYY-MM-DD: drop rows filed after the agency's last label date")
     return parser
 
 
