@@ -17,7 +17,7 @@ _MARKER = re.compile(
     r"|\[labelled example\]"
 )
 _NUM = re.compile(
-    r"(?P<open>\()?(?P<sign>(?<![A-Za-z0-9])-(?!\s))?(?:\$\s*)?(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<open>\()?\s*(?P<sign>(?<![A-Za-z0-9])-(?!\s))?(?:\$\s*)?(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
     r"(?P<suffix>x|:1|%|to\s+1(?:\.0+)?)?\s*(?P<close>\))?",
     re.I,
 )
