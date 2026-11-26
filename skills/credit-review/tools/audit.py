@@ -53,6 +53,9 @@ _LITERALS = frozenset((
     "Model grades: not computed (no licensed price data for <date>)",
     "Model grades: not graded (missing: <names>)",
     "scores come from agency-rated companies; an unrated company may differ",
+    # Fixed model-grade phrases (crmodel.infer, model_gate): percentile names, not figures.
+    "input outside training 1st-99th percentile",
+    "covariate outside rated training 1st-99th percentiles",
     "No 10-K found; only US 10-K filers are supported",
     "No SEC filer matches <input>.",
     "check.py already ran twice. Rows are final; checked.json is unchanged. Go to step 4.",

@@ -531,6 +531,9 @@ def _model_lines(ctx: dict) -> list[str]:
         text = str(line)
         if "[data:" in text:
             text = _MODEL_DATA_MARKER.sub(f" {_MODEL_SOURCE}", text)
+        elif _MODEL_SOURCE not in text and re.search(r"\d", text):
+            # Every figure in a model line comes from the grade boundary: cite it as the model's.
+            text = f"{text} {_MODEL_SOURCE}"
         out.append(text)
     return out
 
