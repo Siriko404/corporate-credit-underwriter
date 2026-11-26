@@ -228,8 +228,9 @@ def _try_consume_verbatim(line: str, seg_start: int, seg_end: int, masked: list[
     row = ctx["kept"].get(rid) or ctx["kept"].get(rid[1:])
     if row is None or not _is_verbatim_quote_span(span_text, row):
         return
-    # A bare figure is never masked: it is always checked against the ledger (L402).
-    is_bare_figure = re.fullmatch(
+    # A single bare figure is never masked: it is always checked against the ledger (L402).
+    # A verbatim range such as a rate text (two or more numbers) stays a quote span (L406).
+    is_bare_figure = len(common.numbers_in(span_text)) == 1 and re.fullmatch(
         r"[\$\s\-\+\(\)\d,\.]+(?:x|:1|%|\s+(?:dollars?|thousands?|millions?|billions?|bps))?",
         span_text,
         re.I,
