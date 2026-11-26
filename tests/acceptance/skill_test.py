@@ -805,6 +805,10 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
             if ktype and ctype and ktype != ctype:
                 continue
             kquote = krow.get("quote")
+            klevel = verdict.to_decimal(krow.get("level"))
+            if klevel is not None and sum(
+                    1 for n in common.numbers_in(str(kquote or "")) if n == klevel) > 1:
+                continue
             if any(_quotes_match(cq, kquote) for cq in entry["quotes"]):
                 matched_kept_idx.add(ki)
                 matched_cross_idx.add(ci)
