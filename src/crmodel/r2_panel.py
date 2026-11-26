@@ -46,6 +46,7 @@ _PANEL_FIELDS = [
     "n_years", "disclosure", "coverage_1", "coverage_2", "coverage_3",
     "coverage_4", "op_margin", "ltd_ta", "td_ta", "size", "beta", "se",
     "missing_size", "missing_beta", "missing_se", "missing_inputs",
+    "interest_proxy",
 ]
 _MISSING = ("size", "beta", "se", "op_margin", "ltd_ta", "td_ta")
 
@@ -126,12 +127,39 @@ def _series_ok(row, agency):
     subtype = str(row.get("rating_subtype") or "").strip().casefold()
     if kind == "sp":
         return (sec == "corporate" and rating_type == "issuer credit rating"
-                and subtype in ("foreign currency lt", "local currency lt"))
+                and subtype == "local currency lt")
     if kind == "moody":
         return rating_type in ("lt corporate family ratings", "lt issuer rating")
     if kind == "fitch":
         return rating_type == "long term issuer default rating"
     return False
+
+
+def _link_key(row, name_fields=("obligor_name", "name", "sp_name")):
+    """Same obligor key the lecture linker writes: id, else LEI, else upper name."""
+    key = str(row.get("obligor_id") or "").strip()
+    if key:
+        return key
+    lei = str(row.get("lei") or "").strip()
+    if lei:
+        return "LEI:" + lei
+    for field in name_fields:
+        name = str(row.get(field) or "").strip()
+        if name:
+            return "NAME:" + name.upper()
+    return ""
+
+
+def _interest_proxy(rows, period_end):
+    """1 when the current-year interest line came from the InterestPaidNet fallback."""
+    current = period_end.isoformat()
+    for row in rows:
+        if row.get("line") != "interest_expense":
+            continue
+        if row.get("period_end") not in (None, current):
+            continue
+        return int(str(row.get("tag") or "") == "InterestPaidNet")
+    return 0
 
 
 def load_cpi(path):
@@ -167,7 +195,7 @@ def load_links(path):
     info = {}
     has_us = bool(rows and "us" in rows[0])
     for row in rows:
-        key = str(row.get("obligor_id") or "").strip()
+        key = _link_key(row)
         cik = _cik(row.get("cik"))
         if not cik:
             continue
@@ -197,6 +225,7 @@ def load_events(path, agency):
         if notch is None:
             continue
         item = dict(row)
+        item["obligor_id"] = _link_key(item)
         item["grade"] = grade
         item["notch"] = notch
         item["seq"] = position
@@ -387,6 +416,7 @@ def build_snapshots(doc, rules, permno=None):
         snapshots.append({
             "accn": accn, "filed": filed, "fy": period_end.year,
             "fy_end": period_end, "rows": rows,
+            "interest_proxy": _interest_proxy(rows, period_end),
         })
     snapshots.sort(key=lambda item: item["filed"])
     return snapshots
@@ -600,6 +630,7 @@ def _panel_row(row, permno):
     out["missing_beta"] = int(set1.get("beta") is None)
     out["missing_se"] = int(set1.get("se") is None)
     out["missing_inputs"] = ";".join(missing)
+    out["interest_proxy"] = int(row.get("interest_proxy") or 0)
     return out
 
 
@@ -662,6 +693,7 @@ def _run(args):
     cpi = load_cpi(args.cpi)
     drops = collections.Counter()
     filings_by_cik = collections.defaultdict(list)
+    proxy_by_filing = {}
     for header in filings:
         if header["cik"] not in docs:
             drops["no_companyfacts"] += 1
@@ -679,6 +711,8 @@ def _run(args):
         filing["fy"] = snapshot["fy"]
         filing["fy_end"] = snapshot["fy_end"]
         filing["agency"] = _AGENCY[args.agency]
+        proxy_by_filing[(header["cik"], header["filed"].isoformat())] = (
+            snapshot.get("interest_proxy", 0))
         filings_by_cik[header["cik"]].append(filing)
     filing_rows = [filing for group in filings_by_cik.values() for filing in group]
     if filing_rows:
@@ -704,6 +738,8 @@ def _run(args):
         drops=drops)
     panel = []
     for row in built:
+        row["interest_proxy"] = proxy_by_filing.get(
+            (row["cik"], row["filed"]), 0)
         notch = row.get("notch")
         if notch is None or notch >= 22:
             drops["no_rating_state"] += 1
@@ -727,6 +763,9 @@ def _run(args):
     }
     if drops:
         timing["drops"] = dict(sorted(drops.items()))
+    proxy_rows = sum(int(row["interest_proxy"]) for row in panel)
+    if proxy_rows:
+        timing["interest_proxy"] = {"rows": proxy_rows, "seconds": 0.0}
 
     start = time.monotonic()
     _write_panel(out / "panel.csv", panel)

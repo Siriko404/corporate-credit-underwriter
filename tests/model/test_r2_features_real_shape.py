@@ -165,6 +165,7 @@ class RealShapeFeatureTest(unittest.TestCase):
         doc = _annual_doc(CIK1, [2018, 2019, 2020], non_december=True)
         snapshots = r2_panel.build_snapshots(doc, self.rules, PERMNO[CIK1])
         self.assertEqual([s["fy"] for s in snapshots], [2019, 2020, 2021])
+        self.assertEqual({s["interest_proxy"] for s in snapshots}, {0})
         filings = _filings(CIK1, snapshots)
         picked = [
             r2_panel._pick_snapshot(snapshots, filing["filed"], filing["period"])
@@ -195,6 +196,7 @@ class RealShapeFeatureTest(unittest.TestCase):
         doc = _fallback_doc(CIK1)
         snapshots = r2_panel.build_snapshots(doc, self.rules, PERMNO[CIK1])
         self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]["interest_proxy"], 1)
         values = features.flat(snapshots[0]["rows"])
         self.assertEqual(values["long_term_debt"], 300)
         self.assertEqual(values["interest_expense"], 10)

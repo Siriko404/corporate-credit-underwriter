@@ -228,7 +228,7 @@ class Fixture:
         _write_csv(self.links, _LINK_FIELDS, rows)
 
     def _build_events(self):
-        def event(oid, name, grade, when, subtype="Foreign Currency LT"):
+        def event(oid, name, grade, when, subtype="Local Currency LT"):
             return {
                 "agency": "S&P", "sec_class": "Corporate", "obligor_name": name,
                 "obligor_id": oid, "lei": "", "rating": grade,
