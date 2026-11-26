@@ -293,7 +293,10 @@ class R1MarketTest(unittest.TestCase):
     def test_module_cli(self):
         self.fx.build(_base_spec(), msi_rows=[("2021-01-31", "0.015")])
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(_ROOT / "src")
+        pp = [str(_ROOT / "src")]
+        if env.get("PYTHONPATH"):
+            pp.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(pp)
         proc = subprocess.run(
             [sys.executable, "-m", "crmodel.r1_market"] + self.fx.args(),
             env=env, capture_output=True, text=True, check=False,

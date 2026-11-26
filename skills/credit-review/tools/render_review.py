@@ -134,6 +134,15 @@ def _with_suffix(text: str, suffix: str) -> str:
 
 
 _RATIO_SUFFIX = re.compile(r"\d(?:\.\d+)?\s*(?:x|:1|to\s+1(?:\.0+)?)(?![A-Za-z0-9])", re.I)
+_BARE_FIG = re.compile(
+    r"[\$\s\-\+\(\)\d,\.]+(?:x|:1|%|\s+(?:dollars?|thousands?|millions?|billions?|bps))?",
+    re.I,
+)
+
+
+def _is_bare_figure(text: str) -> bool:
+    s = common.norm_space(str(text or ""))
+    return len(common.numbers_in(s)) == 1 and _BARE_FIG.fullmatch(s) is not None
 
 
 def _is_quote_span(text: str, row: dict | None) -> bool:
@@ -147,35 +156,34 @@ def _is_quote_span(text: str, row: dict | None) -> bool:
 
 
 def _verbatim_cell(led, text, marker: str, row: dict | None = None) -> str:
-    raw = str(text or "").strip()
+    raw = common.norm_space(str(text or ""))
     if not raw:
         return _NOT_STATED
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
-    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw):
+    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw) and not _is_bare_figure(raw):
         return f"{raw} {marker}"
     return _cited_text(led, raw, marker, append_if_empty=False)
 
 
-
 def _verbatim_prose(led, text, marker: str, row: dict | None = None) -> str:
-    raw = str(text or "")
+    raw = common.norm_space(str(text or ""))
     if marker and _is_quote_span(raw, row):
         return f"{raw} {marker}"
     return _cited_text(led, raw, marker)
 
 
 def _name_text(led, text, marker: str, row: dict | None = None) -> str:
-    raw = str(text or "")
+    raw = common.norm_space(str(text or ""))
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
-    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw):
+    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw) and not _is_bare_figure(raw):
         return f"{raw} {marker}"
     return _cited_text(led, raw, marker, append_if_empty=False)
 
 
 def _cited_free_text(led, text, marker: str) -> str:
-    raw = str(text or "")
+    raw = common.norm_space(str(text or ""))
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
     return _cited_text(led, raw, marker, append_if_empty=False)
@@ -212,10 +220,10 @@ def _ratio_fig(led, value, marker: str) -> str:
 
 
 def _rate_text_fig(led, text, marker: str, row: dict | None = None) -> str:
-    raw = str(text or "").strip()
+    raw = common.norm_space(str(text or ""))
     if not raw:
         return _NOT_STATED
-    if marker and _NAME_DIGIT.search(raw) and _is_quote_span(raw, row):
+    if marker and _NAME_DIGIT.search(raw) and _is_quote_span(raw, row) and not _is_bare_figure(raw):
         return f"{raw} {marker}"
 
     def replace(match):

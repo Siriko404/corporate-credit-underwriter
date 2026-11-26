@@ -75,7 +75,8 @@ def _market(set1_out, row, prices):
     ys = [y for _, y in pairs]
     mean_x, mean_y = sum(xs) / len(xs), sum(ys) / len(ys)
     var_y = sum((y - mean_y) ** 2 for y in ys)
-    if var_y <= 0:
+    scale_y = max((abs(y) for y in ys), default=0.0)
+    if max(ys) == min(ys) or var_y <= len(ys) * (1e-12 * max(scale_y, 1.0)) ** 2:
         return
     beta = sum((x - mean_x) * (y - mean_y) for x, y in pairs) / var_y
     alpha = mean_x - beta * mean_y

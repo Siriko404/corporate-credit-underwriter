@@ -40,7 +40,7 @@ _NUMERIC_FIELDS = {
 }
 _MAX_PHRASES = (
     "not exceed", "not permitted to exceed", "not to exceed", "maximum", "at most",
-    "no greater than", "not greater than", "less than or equal", "shall not be greater than",
+    "no greater than", "not greater than", "less than or equal", "shall not be greater than", "cannot be greater than", "not be greater than",
     "not more than", "no more than", "not be more than", "cannot exceed", "may not exceed",
     "must not exceed",
 )
@@ -157,15 +157,15 @@ def _direction_for_row(row: dict, quote: str) -> str | None:
             if val != level_dec:
                 continue
             before = low[max(0, m.start() - 80):m.start()]
-            has_max = any(p in before for p in _MAX_PHRASES) or (
-                "not to permit" in low[:m.start()] and "to exceed" in before
-            )
-            has_min = any(p in before for p in _MIN_PHRASES) or (
-                "not to permit" in low[:m.start()] and "to be less than" in before
-            )
-            if has_max and not has_min:
+            max_pos = max((before.rfind(p) for p in _MAX_PHRASES if p in before), default=-1)
+            if "not to permit" in low[:m.start()] and "to exceed" in before:
+                max_pos = max(max_pos, before.rfind("to exceed"))
+            min_pos = max((before.rfind(p) for p in _MIN_PHRASES if p in before), default=-1)
+            if "not to permit" in low[:m.start()] and "to be less than" in before:
+                min_pos = max(min_pos, before.rfind("to be less than"))
+            if max_pos > min_pos:
                 return "maximum"
-            if has_min and not has_max:
+            if min_pos > max_pos:
                 return "minimum"
     # 2. Whole-quote unambiguous direction
     whole = _direction(quote)

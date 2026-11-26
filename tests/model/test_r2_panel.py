@@ -438,7 +438,10 @@ class R2PanelTest(unittest.TestCase):
 
     def test_module_cli(self):
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(_ROOT / "src")
+        pp = [str(_ROOT / "src")]
+        if env.get("PYTHONPATH"):
+            pp.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(pp)
         proc = subprocess.run(
             [sys.executable, "-m", "crmodel.r2_panel"] + self.fx.args(("--slice", "1")),
             env=env, capture_output=True, text=True, check=False,

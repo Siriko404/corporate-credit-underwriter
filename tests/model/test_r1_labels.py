@@ -412,8 +412,10 @@ class R1LabelsTest(unittest.TestCase):
                     [{"permno": 80001, "namedt": "2019-01-01", "nameenddt": "",
                       "comnam": "ALPHA MFG CORP"}])
         env = dict(os.environ)
-        env["PYTHONPATH"] = os.pathsep.join(
-            [str(_ROOT / "src"), str(_ROOT / "skills" / "credit-review" / "tools")])
+        pp = [str(_ROOT / "src"), str(_ROOT / "skills" / "credit-review" / "tools")]
+        if env.get("PYTHONPATH"):
+            pp.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(pp)
         proc = subprocess.run(
             [sys.executable, "-m", "crmodel.r1_labels",
              "--archives", str(self.archives), "--lm-header", str(self.header),

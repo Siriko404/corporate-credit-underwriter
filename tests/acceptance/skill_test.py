@@ -39,6 +39,7 @@ import downside  # noqa: E402
 import finish  # noqa: E402
 import install  # noqa: E402
 import resolve  # noqa: E402
+import rows_schema  # noqa: E402
 import verdict  # noqa: E402
 
 TICKER_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -66,6 +67,7 @@ _FETCH_STOP_MARKERS = {
     "no usd revenue facts": "out of scope",
     "revenue not reported in usd": "out of scope",
     "cached companies": "not cached",
+    "not cached for offline use": "not cached",
     "cannot be later than cached date": "not cached",
 }
 _CIK_RE = re.compile(r"CIK\s+\d+", re.IGNORECASE)
@@ -350,17 +352,21 @@ def is_transient_provider_error(log: str) -> bool:
 
 
 def opencode_permission_config(*, cross_only: bool = False) -> dict:
-    """OpenCode permission config denying external directories and non-skill shell commands."""
+    """OpenCode permission config denying external directories, web tools, and non-skill shell commands."""
     if cross_only:
         return {
             "permission": {
                 "external_directory": "deny",
+                "webfetch": "deny",
+                "websearch": "deny",
                 "bash": {"*": "deny"},
             }
         }
     return {
         "permission": {
             "external_directory": "deny",
+            "webfetch": "deny",
+            "websearch": "deny",
             "bash": {
                 "*": "deny",
                 "python3 *fetch.py*": "allow",
@@ -666,13 +672,51 @@ def _match_set_aside(row, set_aside):
         cand_quote = common.norm_space(str(cand.get("quote") or "")).casefold()
         if row_sig == covenant_signature(cand):
             return reason
+        # named candidate excuses only its own covenant name, never another covenant in same quote (L501)
+        if str(cand.get("name") or "").strip() and row_sig[0] != covenant_signature(cand)[0]:
+            continue
         # same passage alone is not enough: it must be the same covenant (L403)
         if row_quote and cand_quote and (row_quote[:60] in cand_quote or cand_quote[:60] in row_quote):
             return reason
     return None
 
 
+def _validate_cross_row(row):
+    if not isinstance(row, dict):
+        return "row is not a dict"
+    kind = row.get("kind")
+    if kind not in rows_schema._SPEC:
+        return f"invalid or missing kind {kind!r}"
+    if kind == "covenant":
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return "covenant missing string name"
+        level = row.get("level")
+        if level is not None and (isinstance(level, bool) or not isinstance(level, (int, float, Decimal))):
+            return f"covenant level not a number: {level!r}"
+        filing = row.get("filing")
+        if filing is not None and filing not in ("latest", "prior"):
+            return f"covenant filing invalid: {filing!r}"
+    return None
+
+
 def cross_compare(kept_rows, cross_rows, *, set_aside=None):
+    if cross_rows is not None and not isinstance(cross_rows, list):
+        return {
+            "pass": False,
+            "reason": "cross_rows is not a list",
+            "invalid_rows": [{"index": 0, "error": "cross_rows is not a list"}],
+            "kept": [covenant_signature(row) for row in _current_covenants(kept_rows)],
+            "cross": [],
+            "missing": [covenant_signature(row) for row in _current_covenants(kept_rows)],
+            "extra": [],
+            "set_aside_matches": [],
+        }
+    invalid_rows = []
+    for idx, row in enumerate(cross_rows or []):
+        err = _validate_cross_row(row)
+        if err is not None:
+            invalid_rows.append({"index": idx, "error": err})
     kept_covs = _current_covenants(kept_rows)
     cross_covs = _current_covenants(cross_rows)
     kept = [covenant_signature(row) for row in kept_covs]
@@ -688,8 +732,11 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
             set_aside_matches.append({"signature": sig, "reason": reason})
         else:
             extra.append(sig)
+    reason = f"invalid cross row schema ({len(invalid_rows)} row(s))" if invalid_rows else ""
     return {
-        "pass": not missing and not extra,
+        "pass": not missing and not extra and not invalid_rows,
+        "reason": reason,
+        "invalid_rows": invalid_rows,
         "kept": kept,
         "cross": cross,
         "missing": missing,
@@ -703,6 +750,11 @@ def cross_read_prompt(ticker):
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
         "Covenants: financial maintenance with numeric level only; skip negative covenants and default/prepayment triggers. "
+        'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
+        '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
+        '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'
+        '"facility":str|null,"springing":bool,"trigger":str|null,"trigger_met":"yes"|"no"|"unknown"|null,'
+        '"not_reported_reason":str|null,"filing":"latest"|"prior"}. '
         'Write only credit-review/run/cross_rows.json as {"rows": [...]} (empty: {"rows": []}). '
         "Confirm credit-review/run/cross_rows.json exists before exit. "
         "No FETCH, CHECK, FINISH, bash, or other files."
@@ -730,6 +782,11 @@ def cross_read(project, ticker, model, spawn, *, env=None, timeout=RUN_TIMEOUT):
         cross_run = common.run_dir(cross_project)
         cross_run.mkdir(parents=True)
         shutil.copy2(passages, cross_run / "passages.md")
+        skill_md = _ROOT / "skills" / "credit-review" / "SKILL.md"
+        if skill_md.is_file():
+            dst_skill = cross_project / ".agents" / "skills" / "credit-review"
+            dst_skill.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(skill_md, dst_skill / "SKILL.md")
         (cross_project / "opencode.json").write_text(perm_json, encoding="utf-8")
         cross_rows_iso = cross_run / "cross_rows.json"
         for attempt in range(2):
@@ -783,7 +840,10 @@ def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
     return {"pass": all(item["pass"] for item in checks.values()), "checks": checks}
 
 
-def _failure_class(checks, *, has_rows: bool = True, has_failed_md: bool = False):
+def _failure_class(checks, *, has_rows: bool = True, has_failed_md: bool = False,
+                   fetch_exit: int | None = None):
+    if not has_rows and fetch_exit not in (None, 0):
+        return f"fetch_exit_{fetch_exit}"
     if not has_rows and not has_failed_md:
         return "no_rows"
     for name in ("finish_exit", "outputs", "audit", "identities", "downside", "cross_read"):
@@ -860,6 +920,7 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
                 has_rows = (run / "rows.json").is_file()
                 fc = "ok" if checked["pass"] else _failure_class(
                     checks, has_rows=has_rows, has_failed_md=has_failed_md,
+                    fetch_exit=fetch_exit,
                 )
                 result = {
                     "input": case["input"], "kind": "in_scope", "exit": code,
