@@ -127,12 +127,17 @@ def _standardize(rows):
                         row["set1"][key] /= mean
 
 
-def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None):
+def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None,
+          drops=None):
     """Build one first-filed row per filing with its rating state and model inputs."""
     ratings = ratings or []
     links = links or {}
     if cpi is not None and prices is not None and "cpi" not in prices:
         prices = {**prices, "cpi": cpi}
+
+    def note(reason):
+        if drops is not None:
+            drops[reason] += 1
 
     rows = []
     for filing in filings:
@@ -143,14 +148,19 @@ def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None):
         snapshots = facts_by_cik.get(cik) or facts_by_cik.get(raw_cik) or []
         snapshot = _match_snapshot(snapshots, filing.get("accn"), filed)
         if snapshot is None:
+            note("no_first_filed_facts")
             continue
 
         original = _day(snapshot.get("filed") or filed)
         first_rows, provenance = _first_filed(snapshot)
         values = flat(first_rows)
+        if not values:
+            note("no_first_filed_facts")
+            continue
         state = rating_state(_actions_for(cik, agency, ratings, links),
                              filed + dt.timedelta(days=1))
         if state is None:
+            note("no_rating_state")
             continue
 
         history = _history(cik, filing, snapshots, values)
@@ -166,6 +176,9 @@ def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None):
             "provenance": provenance,
             "original_10k_filed": original.isoformat(),
         }
+        if verify_provenance(row, snapshot):
+            note("provenance_fail")
+            continue
         rows.append(row)
 
     _standardize(rows)

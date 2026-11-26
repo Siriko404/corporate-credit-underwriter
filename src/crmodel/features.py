@@ -100,7 +100,7 @@ def set1(row_hist, prices):
         if assets:
             if row.get("long_term_debt") is not None:
                 ltds.append(row["long_term_debt"] / assets)
-            total_debt = _sum_terms(row, ["long_term_debt", "debt_current", "short_term_borrowings"])
+            total_debt = _total_debt(row)
             if total_debt is not None:
                 tds.append(total_debt / assets)
 
@@ -124,6 +124,15 @@ def set1(row_hist, prices):
     if prices and history:
         _market(out, history[-1], prices)
     return out
+
+
+def _total_debt(values):
+    """Long-term debt plus current debt; unreported short-term debt counts as zero."""
+    long_term = values.get("long_term_debt")
+    if long_term is None:
+        return None
+    return (long_term + (values.get("debt_current") or 0)
+            + (values.get("short_term_borrowings") or 0))
 
 
 def _sum_terms(values, names, signs=None):

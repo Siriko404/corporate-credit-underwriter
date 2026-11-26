@@ -126,7 +126,7 @@ def _series_ok(row, agency):
     subtype = str(row.get("rating_subtype") or "").strip().casefold()
     if kind == "sp":
         return (sec == "corporate" and rating_type == "issuer credit rating"
-                and subtype == "foreign currency lt")
+                and subtype in ("foreign currency lt", "local currency lt"))
     if kind == "moody":
         return rating_type in ("lt corporate family ratings", "lt issuer rating")
     if kind == "fitch":
@@ -244,6 +244,83 @@ def _alias_long_term_debt(rows):
     return rows + [extra]
 
 
+def _fact_days(fact):
+    start = fact.get("start")
+    end = fact.get("end")
+    if not start or not end:
+        return None
+    try:
+        return (_day(end) - _day(start)).days
+    except (TypeError, ValueError):
+        return None
+
+
+def _current_fact(taxonomy, tags, end, kind, unit="USD"):
+    """Pick the earliest-filed current-period fact for the first tag that has one."""
+    end_text = end.isoformat()
+    for tag in tags:
+        entries = (
+            taxonomy.get("us-gaap", {}).get(tag, {}).get("units", {}).get(unit, [])
+        )
+        found = []
+        for fact in entries or []:
+            if str(fact.get("end") or "").strip()[:10] != end_text:
+                continue
+            if kind == "flow":
+                days = _fact_days(fact)
+                if days is None or not 330 <= days <= 400:
+                    continue
+            elif fact.get("start"):
+                continue
+            found.append(fact)
+        if found:
+            chosen = min(found, key=lambda f: (f.get("filed") or "9999-12-31",
+                                               f.get("accn") or ""))
+            return tag, chosen
+    return None, None
+
+
+def _fallback_rows(taxonomy, end, existing):
+    """Fill Set 1 lines from alternate real-SEC tags when the primary tag is absent."""
+    specs = (
+        ("long_term_debt", "balance", (
+            "LongTermDebt", "LongTermDebtAndCapitalLeaseObligations",
+            "DebtInstrumentCarryingAmount", "LongTermDebtNoncurrent")),
+        ("debt_current", "balance", (
+            "LongTermDebtCurrent", "DebtCurrent",
+            "LongTermDebtAndCapitalLeaseObligationsCurrent",
+            "LongTermDebtCurrentMaturities")),
+        ("short_term_borrowings", "balance", (
+            "ShortTermBorrowings", "CommercialPaper", "OtherBorrowings",
+            "LineOfCredit")),
+        ("interest_expense", "flow", (
+            "InterestExpenseNonoperating", "InterestExpense",
+            "InterestExpenseDebt", "InterestExpenseDebtExcludingAmortization",
+            "InterestPaidNet")),
+        ("operating_income", "flow", (
+            "OperatingIncomeLoss", "OperatingIncomeLossIncludingEquityMethod")),
+        ("revenue", "flow", (
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "Revenues", "SalesRevenueNet", "SalesRevenueGross")),
+        ("dep_amort", "flow", (
+            "DepreciationAndAmortization", "DepreciationDepletionAndAmortization",
+            "DepreciationAmortizationAndAccretionNet", "Depreciation")),
+    )
+    lines = {row["line"] for row in existing}
+    added = []
+    for line, kind, tags in specs:
+        if line in lines:
+            continue
+        tag, fact = _current_fact(taxonomy, tags, end, kind)
+        if fact is None:
+            continue
+        added.append({
+            "line": line, "value": fact["val"], "tag": tag,
+            "filed": fact.get("filed"), "accn": fact.get("accn"),
+        })
+    return added
+
+
 def build_snapshots(doc, rules, permno=None):
     """Return one first-filed 10-K snapshot per accession, with current-period rows."""
     grouped = collections.defaultdict(
@@ -302,6 +379,7 @@ def build_snapshots(doc, rules, permno=None):
             rows.append(item)
         if not rows:
             continue
+        rows = rows + _fallback_rows(filtered, period_end, rows)
         rows = _alias_long_term_debt(rows)
         if permno is not None and permno != "":
             rows.append({"line": "stock_key", "value": int(permno),
@@ -315,18 +393,29 @@ def build_snapshots(doc, rules, permno=None):
 
 
 def _pick_snapshot(snapshots, filed, period):
+    """Pick the companyfacts 10-K nearest the header filing date, never discarding a year.
+
+    The header period can lag the XBRL balance-sheet date (52/53-week and
+    non-December fiscal years) or be absent, so a period mismatch must not drop
+    a filing that has an original 10-K accession in companyfacts.
+    """
     if not snapshots:
         return None
-    eligible = snapshots
+    near = [s for s in snapshots
+            if abs((s["filed"] - filed).days) <= 10]
+    pool = near or snapshots
     if period is not None:
-        exact = [s for s in snapshots if abs((s["fy_end"] - period).days) <= 10]
-        eligible = exact or [s for s in snapshots if s["fy_end"].year == period.year]
-        if not eligible:
-            return None
-    before = [s for s in eligible if s["filed"] <= filed + dt.timedelta(days=10)]
-    if before:
-        return max(before, key=lambda s: (s["filed"], s["accn"]))
-    return min(eligible, key=lambda s: abs((s["filed"] - filed).days))
+        exact = [s for s in pool if abs((s["fy_end"] - period).days) <= 10]
+        if exact:
+            return max(exact, key=lambda s: (s["filed"], s["accn"]))
+        same_year = [s for s in pool if s["fy_end"].year == period.year]
+        if same_year:
+            pool = same_year
+    return min(pool, key=lambda s: (
+        abs((s["filed"] - filed).days),
+        abs((s["fy_end"] - period).days) if period is not None else 0,
+        -s["filed"].toordinal(),
+    ))
 
 
 def _market_row(source):
@@ -571,15 +660,24 @@ def _run(args):
 
     start = time.monotonic()
     cpi = load_cpi(args.cpi)
+    drops = collections.Counter()
     filings_by_cik = collections.defaultdict(list)
     for header in filings:
+        if header["cik"] not in docs:
+            drops["no_companyfacts"] += 1
+            continue
         snapshots = snapshots_by_cik.get(header["cik"]) or []
+        if not snapshots:
+            drops["no_first_filed_facts"] += 1
+            continue
         snapshot = _pick_snapshot(snapshots, header["filed"], header["period"])
         if snapshot is None:
+            drops["no_first_filed_facts"] += 1
             continue
         filing = dict(header)
         filing["accn"] = snapshot["accn"]
-        filing["fy_end"] = header["period"] or snapshot["fy_end"]
+        filing["fy"] = snapshot["fy"]
+        filing["fy_end"] = snapshot["fy_end"]
         filing["agency"] = _AGENCY[args.agency]
         filings_by_cik[header["cik"]].append(filing)
     filing_rows = [filing for group in filings_by_cik.values() for filing in group]
@@ -602,21 +700,33 @@ def _run(args):
     start = time.monotonic()
     events = load_events(args.events, args.agency)
     built = build_panel.build(
-        filing_rows, snapshots_by_cik, events, links, prices=prices)
+        filing_rows, snapshots_by_cik, events, links, prices=prices,
+        drops=drops)
     panel = []
     for row in built:
         notch = row.get("notch")
         if notch is None or notch >= 22:
+            drops["no_rating_state"] += 1
             continue
         permno = permnos.get(row["cik"])
         if not permno:
+            drops["no_permno"] += 1
             continue
+        set1 = row.get("set1") or {}
+        for name in ("op_margin", "ltd_ta", "td_ta"):
+            if set1.get(name) is None:
+                drops["missing_input:" + name] += 1
+        pieces = set1.get("coverage_pieces") or [0.0, 0.0, 0.0, 0.0]
+        if not any(value for value in pieces):
+            drops["missing_input:coverage_1"] += 1
         panel.append(_panel_row(row, permno))
     panel.sort(key=lambda row: (row["cik"], row["filing_date"], row["agency"]))
     timing["features"] = {
         "rows": len(panel),
         "seconds": round(snapshot_seconds + time.monotonic() - start, 6),
     }
+    if drops:
+        timing["drops"] = dict(sorted(drops.items()))
 
     start = time.monotonic()
     _write_panel(out / "panel.csv", panel)
