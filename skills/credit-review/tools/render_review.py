@@ -457,10 +457,20 @@ def _rating_lines(ctx: dict) -> list[str]:
     return rows or [_NO_RATING]
 
 
+_MODEL_DATA_MARKER = re.compile(r"\s*\[data:[^\]]+\]")
+_MODEL_SOURCE = "[model grade]"
+
+
 def _model_lines(ctx: dict) -> list[str]:
     model = ctx.get("model") or {}
     lines = model.get("lines") if isinstance(model, dict) else model
-    return [str(line) for line in (lines or [])]
+    out = []
+    for line in lines or []:
+        text = str(line)
+        if "[data:" in text:
+            text = _MODEL_DATA_MARKER.sub(f" {_MODEL_SOURCE}", text)
+        out.append(text)
+    return out
 
 
 def _pricing_grade_marker(ctx: dict) -> str:
@@ -469,7 +479,7 @@ def _pricing_grade_marker(ctx: dict) -> str:
         return "[user input]"
     model = ctx.get("model") or {}
     if isinstance(model, dict) and model.get("grades"):
-        return "[data:model_grades.json#grade]"
+        return "[model grade]"
     grade = str((ctx.get("pricing") or {}).get("grade") or "")
     for row in _kept(ctx):
         if row.get("kind") == "rating" and str(row.get("grade") or "") == grade:

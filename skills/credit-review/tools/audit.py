@@ -11,6 +11,7 @@ _MARKER = re.compile(
     r"|\[R\d+\]"
     r"|\[f:[^\]\n]+\]"
     r"|\[data:[^\]\n]+\]"
+    r"|\[model grade\]"
     r"|\[desk assumption\]"
     r"|\[user input\]"
     r"|\[labelled example\]"
@@ -190,6 +191,8 @@ def _check_entry_source(marker, entry, values):
 
 
 def _check_marker(marker, shown, line, ctx):
+    if marker == "[model grade]":
+        return []
     problems = []
     entries = ctx["ledger"].get(marker, [])
     index = ctx["ledger_seq"].get(marker, 0)

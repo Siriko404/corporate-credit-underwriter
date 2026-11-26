@@ -361,7 +361,7 @@ def main(argv: list[str], project: Path, env: dict, now: datetime) -> int:
 
     decision = ctx["verdict"]
     print(f"verdict: {decision.get('outcome')} (rule line {decision.get('rule_line')})")
-    for line in ctx["model"].get("lines") or []:
+    for line in render_review._model_lines(ctx):
         print(line)
     for line in _pricing_lines(review):
         print(line)
