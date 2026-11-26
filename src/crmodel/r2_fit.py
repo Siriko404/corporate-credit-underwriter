@@ -336,14 +336,15 @@ def _write_artifacts(out, train, medians, y_train, agency, slice_marker=None):
 
 
 def _consume_test(model_dir, panel_path, agency, split_year):
-    model_dir = Path(model_dir)
-    marker = model_dir / "test_read.json"
-    if marker.is_file():
+    from . import lock as shared_lock
+    try:
+        shared_lock.check_test_lock(model_dir)
+    except shared_lock.TestLockError as exc:
         raise TestAlreadyRead(
-            "test rows already read for this model dir; refusing a second read")
+            "test rows already read for this model dir; refusing a second read") from exc
     test = [row for row in _read_panel(panel_path, agency)
             if row["fy"] > split_year]
-    _write_json(marker, {
+    shared_lock.record_test_read(model_dir, {
         "panel_sha256": _sha256(panel_path),
         "agency": agency,
         "split_year": split_year,

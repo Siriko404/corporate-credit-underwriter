@@ -91,3 +91,24 @@ def verify(model_dir: Path) -> dict:
             if path.resolve() not in locked:
                 raise LockMissing(f"unlocked model artifact: {path.name}")
     return payload
+
+
+class TestLockError(RuntimeError):
+    """Raised when test rows have already been read (test_read.json exists)."""
+
+
+def test_lock_path(out_dir: Path | str) -> Path:
+    return Path(out_dir) / "test_read.json"
+
+
+def check_test_lock(out_dir: Path | str) -> Path:
+    marker = test_lock_path(out_dir)
+    if marker.is_file():
+        raise TestLockError(f"test rows already read: {marker}")
+    return marker
+
+
+def record_test_read(out_dir: Path | str, payload: dict) -> Path:
+    marker = check_test_lock(out_dir)
+    _write_json(marker, payload)
+    return marker

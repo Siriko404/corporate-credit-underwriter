@@ -238,21 +238,36 @@ def _member_cik(name):
     return _cik(match.group(1)) if match else ""
 
 
-def read_companyfacts(path, ciks):
-    """Stream only the requested CIK members out of the companyfacts zip."""
+def iter_companyfacts(path, ciks):
+    """Yield (cik, doc) one member at a time from the companyfacts zip without retaining all JSON dicts."""
     path = Path(path)
     if not path.is_file():
         raise InputError("companyfacts is not a file")
     wanted = set(ciks)
-    docs = {}
     with zipfile.ZipFile(str(path)) as archive:
         for name in archive.namelist():
             cik = _member_cik(name)
             if not cik or cik not in wanted:
                 continue
             with archive.open(name) as handle:
-                docs[cik] = json.loads(handle.read().decode("utf-8"))
-    return docs
+                yield cik, json.loads(handle.read().decode("utf-8"))
+
+
+def read_companyfacts(path, ciks):
+    """Read requested CIK members from companyfacts zip into a dict (prefer iter_companyfacts for low memory)."""
+    return dict(iter_companyfacts(path, ciks))
+
+
+def build_snapshots_streaming(path, ciks, rules, permnos=None):
+    """Stream companyfacts one CIK at a time, build compact snapshots, and discard raw JSON immediately."""
+    permnos = permnos or {}
+    snapshots_by_cik = {}
+    seen_ciks = set()
+    for cik, doc in iter_companyfacts(path, ciks):
+        seen_ciks.add(cik)
+        snapshots_by_cik[cik] = build_snapshots(doc, rules, permnos.get(cik))
+        del doc
+    return snapshots_by_cik, seen_ciks
 
 
 def _tag_rules():
@@ -676,18 +691,13 @@ def _run(args):
 
     start = time.monotonic()
     cf_ciks = sorted({row["cik"] for row in filings})
-    docs = read_companyfacts(args.companyfacts, cf_ciks)
-    timing["companyfacts_read"] = _stage(start, len(docs))
-
-    snapshot_start = time.monotonic()
     rules = _tag_rules()
-    snapshots_by_cik = {}
-    for cik in cf_ciks:
-        doc = docs.get(cik)
-        if doc is None:
-            continue
-        snapshots_by_cik[cik] = build_snapshots(doc, rules, permnos.get(cik))
+    snapshot_start = time.monotonic()
+    snapshots_by_cik, seen_ciks = build_snapshots_streaming(
+        args.companyfacts, cf_ciks, rules, permnos
+    )
     snapshot_seconds = time.monotonic() - snapshot_start
+    timing["companyfacts_read"] = _stage(start, len(seen_ciks))
 
     start = time.monotonic()
     cpi = load_cpi(args.cpi)
@@ -695,7 +705,7 @@ def _run(args):
     filings_by_cik = collections.defaultdict(list)
     proxy_by_filing = {}
     for header in filings:
-        if header["cik"] not in docs:
+        if header["cik"] not in seen_ciks:
             drops["no_companyfacts"] += 1
             continue
         snapshots = snapshots_by_cik.get(header["cik"]) or []

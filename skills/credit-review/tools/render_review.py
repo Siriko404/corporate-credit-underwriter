@@ -55,7 +55,7 @@ _PERCENT_RATIOS = frozenset({
     "gross_margin", "ebitda_margin", "revenue_growth", "fcf_to_debt",
 })
 _RATE_NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_])(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<unit>\s*(?:%|bps))?",
+    r"(?<![A-Za-z0-9_])(?P<num>(?:(?<![A-Za-z0-9])-)?\d[\d,]*(?:\.\d+)?)(?P<unit>\s*(?:%|bps))?",
     re.I,
 )
 _NUMBER_UNIT = re.compile(
@@ -133,10 +133,44 @@ def _with_suffix(text: str, suffix: str) -> str:
     return f"{head}{suffix} [{marker}"
 
 
-def _name_text(led, text, marker: str) -> str:
+_RATIO_SUFFIX = re.compile(r"\d(?:\.\d+)?\s*(?:x|:1|to\s+1(?:\.0+)?)(?![A-Za-z0-9])", re.I)
+
+
+def _is_quote_span(text: str, row: dict | None) -> bool:
+    if not isinstance(row, dict):
+        return False
+    quote = row.get("quote")
+    if not isinstance(quote, str) or not quote.strip():
+        return False
+    needle = common.norm_space(text).casefold()
+    return bool(needle) and needle in common.norm_space(quote).casefold()
+
+
+def _verbatim_cell(led, text, marker: str, row: dict | None = None) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return _NOT_STATED
+    if not marker or not _NAME_DIGIT.search(raw):
+        return raw
+    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw):
+        return f"{raw} {marker}"
+    return _cited_text(led, raw, marker, append_if_empty=False)
+
+
+
+def _verbatim_prose(led, text, marker: str, row: dict | None = None) -> str:
+    raw = str(text or "")
+    if marker and _is_quote_span(raw, row):
+        return f"{raw} {marker}"
+    return _cited_text(led, raw, marker)
+
+
+def _name_text(led, text, marker: str, row: dict | None = None) -> str:
     raw = str(text or "")
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
+    if _is_quote_span(raw, row) and not _RATIO_SUFFIX.search(raw):
+        return f"{raw} {marker}"
     return _cited_text(led, raw, marker, append_if_empty=False)
 
 
@@ -177,10 +211,12 @@ def _ratio_fig(led, value, marker: str) -> str:
     return led.fig(amount, 2, marker, "x")
 
 
-def _rate_text_fig(led, text, marker: str) -> str:
+def _rate_text_fig(led, text, marker: str, row: dict | None = None) -> str:
     raw = str(text or "").strip()
     if not raw:
         return _NOT_STATED
+    if marker and _NAME_DIGIT.search(raw) and _is_quote_span(raw, row):
+        return f"{raw} {marker}"
 
     def replace(match):
         token = match.group("num")
@@ -220,12 +256,12 @@ def _facility_rows(ctx: dict, led) -> list[str]:
         marker = _marker(row)
         unit = row.get("unit") or "dollars"
         rows.append(
-            f"| {_name_text(led, row.get('name') or _NOT_STATED, marker)} | "
+            f"| {_name_text(led, row.get('name') or _NOT_STATED, marker, row)} | "
             f"{_money_fig(led, row.get('commitment'), unit, marker)} | "
             f"{_money_fig(led, row.get('drawn'), unit, marker)} | "
             f"{_money_fig(led, row.get('availability'), unit, marker)} | "
             f"{_money_fig(led, row.get('letters_of_credit'), unit, marker)} | "
-            f"{_rate_text_fig(led, row.get('rate_text'), marker)} | "
+            f"{_rate_text_fig(led, row.get('rate_text'), marker, row)} | "
             f"{row.get('maturity_date') or _NOT_STATED} |"
         )
     return rows
@@ -317,7 +353,7 @@ def _covenant_rows(ctx: dict, led) -> list[str]:
         else:
             status = "met" if _decimal(headroom) >= 0 else "not met (breach)"
         rows.append(
-            f"| {_name_text(led, name, _marker(row))} | {row.get('facility') or _NOT_STATED} | "
+            f"| {_name_text(led, name, _marker(row), row)} | {_verbatim_cell(led, row.get('facility'), _marker(row), row)} | "
             f"{verdict.direction(row)} | {_covenant_value(row, 'level', led)} | "
             f"{_covenant_value(row, 'reported', led)} | "
             f"{_headroom_fig(led, headroom, name) if headroom is not None else _cited_free_text(led, reason or _NOT_STATED, _marker(row))} | "
@@ -750,7 +786,7 @@ def render(ctx: dict, led: Ledger) -> str:
     )
     lines.extend(["", "## 9. Key Risks", ""])
     risks = [
-        f"- {_cited_text(led, row.get('text') or _NOT_STATED, _marker(row))}"
+        f"- {_verbatim_prose(led, row.get('text') or _NOT_STATED, _marker(row), row)}"
         for row in _kept(ctx) if row.get("kind") == "risk"
     ]
     lines.extend(risks or ["none stated in filing"])

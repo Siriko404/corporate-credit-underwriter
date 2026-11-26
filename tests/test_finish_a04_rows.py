@@ -145,8 +145,8 @@ class FinishA04RowsTest(unittest.TestCase):
         marker = "[R" + str(facility["id"]).lstrip("R") + "]"
         review_line = next(line for line in review.splitlines() if "day facility" in line)
         term_line = next(line for line in term.splitlines() if "day facility" in line)
-        self.assertIn(f"364 {marker}-day facility", review_line)
-        self.assertIn(f"364 {marker}-day facility", term_line)
+        self.assertIn(f"364-day facility {marker}", review_line)
+        self.assertIn(f"364-day facility {marker}", term_line)
         self.assertRegex(review_line, re.escape("800.0") + r"[^\n]*" + re.escape(marker))
         self.assertRegex(term_line, re.escape("800.0") + r"[^\n]*" + re.escape(marker))
 

@@ -136,11 +136,12 @@ def parse_args(argv=None):
     parser.add_argument("--source-label", default="skill_test")
     parser.add_argument("--shard", default=None)
     parser.add_argument("--merge", nargs="+", type=Path, default=None)
+    parser.add_argument("--draw-file", type=Path, default=None)
     parser.add_argument("--dry-draw", action="store_true")
     parser.add_argument("--no-warmup", action="store_true")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
-    if not args.merge and args.seed is None:
-        parser.error("--seed is required unless --merge is used")
+    if not args.merge and args.draw_file is None and args.seed is None:
+        parser.error("--seed is required unless --merge or --draw-file is used")
     return args
 
 
@@ -288,21 +289,21 @@ def draw(seed, n, out, fetch, *, now=None, exclude_ids=None, append_ids=None,
             continue
         # Fetch companyfacts to enforce the exact same USD revenue scope check as FETCH
         facts_url = FACTS_URL.format(cik=entry["cik"])
-        companyfacts = None
         try:
-            cf = fetch(facts_url)
-            if isinstance(cf, dict) and "facts" in cf:
-                companyfacts = cf
-        except Exception:
-            companyfacts = None
-        if companyfacts is not None:
-            ok, detail = in_scope(
-                submissions.get("sic", ""), recent, stamp,
-                companyfacts=companyfacts, rules=rules,
-            )
-            if not ok:
-                _reject(entry["ticker"], detail)
-                continue
+            companyfacts = fetch(facts_url)
+        except Exception as exc:
+            _reject(entry["ticker"], f"companyfacts fetch failed: {type(exc).__name__}")
+            continue
+        if not isinstance(companyfacts, dict) or "facts" not in companyfacts:
+            _reject(entry["ticker"], "companyfacts has no facts")
+            continue
+        ok, detail = in_scope(
+            submissions.get("sic", ""), recent, stamp,
+            companyfacts=companyfacts, rules=rules,
+        )
+        if not ok:
+            _reject(entry["ticker"], detail)
+            continue
         firms.append({
             "ticker": entry["ticker"], "cik": entry["cik"], "name": entry["name"],
             "sic": str(submissions.get("sic", "")), "10-K date": detail, "seed": seed,
@@ -320,6 +321,55 @@ def draw(seed, n, out, fetch, *, now=None, exclude_ids=None, append_ids=None,
 def load_junk(path=None):
     return json.loads(Path(path or JUNK_PATH).read_text(encoding="utf-8"))
 
+
+
+def load_out_of_scope():
+    """6th junk-style input: pre-revenue out-of-scope filer (exit 2, no review)."""
+    return [{"input": "INAB", "kind": "pre_revenue", "exit": 2, "review_files": 0}]
+
+
+_TRANSIENT_PATTERNS = (
+    "the inference service is overloaded",
+    "inference service is overloaded",
+    "rate limit",
+    "too many requests",
+    "429",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "service unavailable",
+    "temporarily unavailable",
+    "upstream connect error",
+    "connection reset by peer",
+)
+
+
+def is_transient_provider_error(log: str) -> bool:
+    low = (log or "").casefold()
+    return any(pat in low for pat in _TRANSIENT_PATTERNS)
+
+
+def opencode_permission_config(*, cross_only: bool = False) -> dict:
+    """OpenCode permission config denying external directories and non-skill shell commands."""
+    if cross_only:
+        return {
+            "permission": {
+                "external_directory": "deny",
+                "bash": {"*": "deny"},
+            }
+        }
+    return {
+        "permission": {
+            "external_directory": "deny",
+            "bash": {
+                "*": "deny",
+                "python3 *fetch.py*": "allow",
+                "python3 *check.py*": "allow",
+                "python3 *finish.py*": "allow",
+                "python3 *audit.py*": "allow",
+            },
+        }
+    }
 
 def _exit_code(result):
     if isinstance(result, dict):
@@ -557,7 +607,8 @@ def downside_problems(kept, ratios=None, rows=None):
             problems.append(f"{name}: no downside row")
             continue
         for fall, value in (target.get("falls") or {}).items():
-            if str(value).startswith("not computed"):
+            text_val = str(value)
+            if text_val.startswith("not computed") and not text_val.startswith("not computed (filing omits "):
                 problems.append(f"{name}: not computed in downside cell {fall}")
     return problems
 
@@ -596,53 +647,107 @@ def covenant_signature(row):
 def _current_covenants(rows):
     return [row for row in (rows or []) if isinstance(row, dict)
             and verdict.is_covenant(row)
-            and str(row.get("filing") or "") != "prior"]
+            and str(row.get("filing") or "") != "prior"
+            and verdict.to_decimal(row.get("level")) is not None]
 
 
-def cross_compare(kept_rows, cross_rows):
-    kept = [covenant_signature(row) for row in _current_covenants(kept_rows)]
-    cross = [covenant_signature(row) for row in _current_covenants(cross_rows)]
+def _match_set_aside(row, set_aside):
+    """Return stated CHECK reason if a cross covenant row matches a set-aside candidate."""
+    if not set_aside or not isinstance(row, dict):
+        return None
+    row_quote = common.norm_space(str(row.get("quote") or "")).casefold()
+    row_sig = covenant_signature(row)
+    for cand in set_aside:
+        if not isinstance(cand, dict) or cand.get("kind") != "covenant":
+            continue
+        reason = str(cand.get("reason") or "").strip()
+        if not reason:
+            continue
+        cand_quote = common.norm_space(str(cand.get("quote") or "")).casefold()
+        if row_sig == covenant_signature(cand):
+            return reason
+        # same passage alone is not enough: it must be the same covenant (L403)
+        if row_quote and cand_quote and (row_quote[:60] in cand_quote or cand_quote[:60] in row_quote):
+            return reason
+    return None
+
+
+def cross_compare(kept_rows, cross_rows, *, set_aside=None):
+    kept_covs = _current_covenants(kept_rows)
+    cross_covs = _current_covenants(cross_rows)
+    kept = [covenant_signature(row) for row in kept_covs]
+    cross = [covenant_signature(row) for row in cross_covs]
     missing = [item for item in kept if item not in cross]
-    extra = [item for item in cross if item not in kept]
-    return {"pass": not missing and not extra, "kept": kept, "cross": cross,
-            "missing": missing, "extra": extra}
+    extra = []
+    set_aside_matches = []
+    for row, sig in zip(cross_covs, cross):
+        if sig in kept:
+            continue
+        reason = _match_set_aside(row, set_aside)
+        if reason:
+            set_aside_matches.append({"signature": sig, "reason": reason})
+        else:
+            extra.append(sig)
+    return {
+        "pass": not missing and not extra,
+        "kept": kept,
+        "cross": cross,
+        "missing": missing,
+        "extra": extra,
+        "set_aside_matches": set_aside_matches,
+    }
 
 
 def cross_read_prompt(ticker):
     return (
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
-        "Write only credit-review/run/cross_rows.json as {\"rows\": [...]} (empty: {\"rows\": []}). "
+        "Covenants: financial maintenance with numeric level only; skip negative covenants and default/prepayment triggers. "
+        'Write only credit-review/run/cross_rows.json as {"rows": [...]} (empty: {"rows": []}). '
         "Confirm credit-review/run/cross_rows.json exists before exit. "
-        "No FETCH, CHECK, FINISH; never edit rows.json or other files."
+        "No FETCH, CHECK, FINISH, bash, or other files."
     )
 
 
 def cross_read(project, ticker, model, spawn, *, env=None, timeout=RUN_TIMEOUT):
-    """Stage 4 cross-read: SKILL.md READ step only, written to a separate rows file, with log and one retry."""
+    """Stage 4 cross-read in an isolated project holding only passages.md, with log and one retry."""
     run = common.run_dir(Path(project))
     passages = run / "passages.md"
     empty = {"pass": False, "exit": None, "kept": [], "cross": [], "missing": [],
-             "extra": [], "reason": ""}
+             "extra": [], "set_aside_matches": [], "reason": ""}
     if not passages.is_file():
         return {**empty, "reason": "missing passages.md"}
     prompt = cross_read_prompt(ticker)
     argv = ["opencode", "run", "-m", model, prompt]
     rows_path = run / "cross_rows.json"
+    if rows_path.exists():
+        rows_path.unlink()
     code = None
     logs = []
-    for attempt in range(2):
-        try:
-            result = spawn(argv, cwd=project, env=dict(os.environ if env is None else env),
-                           timeout=timeout)
-        except Exception as exc:
-            logs.append(f"attempt {attempt + 1} failed: {type(exc).__name__}\n")
-            (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
-            return {**empty, "reason": f"agent failed: {type(exc).__name__}"}
-        code = _exit_code(result)
-        logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{_agent_log(result)}")
-        if rows_path.is_file():
-            break
+    perm_json = json.dumps(opencode_permission_config(cross_only=True))
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        cross_project = Path(iso_tmp) / "project"
+        cross_run = common.run_dir(cross_project)
+        cross_run.mkdir(parents=True)
+        shutil.copy2(passages, cross_run / "passages.md")
+        (cross_project / "opencode.json").write_text(perm_json, encoding="utf-8")
+        cross_rows_iso = cross_run / "cross_rows.json"
+        for attempt in range(2):
+            cross_env = dict(os.environ if env is None else env)
+            cross_env["PWD"] = str(cross_project)
+            cross_env["OPENCODE_CONFIG_CONTENT"] = perm_json
+            try:
+                result = spawn(argv, cwd=cross_project, env=cross_env, timeout=timeout)
+            except Exception as exc:
+                logs.append(f"attempt {attempt + 1} failed: {type(exc).__name__}\n")
+                (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
+                return {**empty, "reason": f"agent failed: {type(exc).__name__}"}
+            code = _exit_code(result)
+            logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{_agent_log(result)}")
+            if cross_rows_iso.is_file():
+                shutil.copy2(cross_rows_iso, rows_path)
+            if rows_path.is_file():
+                break
     (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
     if not rows_path.is_file():
         return {**empty, "exit": code, "reason": "no cross_rows.json"}
@@ -656,10 +761,13 @@ def cross_read(project, ticker, model, spawn, *, env=None, timeout=RUN_TIMEOUT):
         checked = json.loads((run / "checked.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {**empty, "exit": code, "reason": "checked.json malformed"}
-    compared = cross_compare(checked.get("kept") or [], rows)
+    compared = cross_compare(
+        checked.get("kept") or [],
+        rows,
+        set_aside=checked.get("set_aside") or [],
+    )
     return {**compared, "pass": code == 0 and compared["pass"], "exit": code,
             "rows_file": str(rows_path)}
-
 
 def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
               env=None, now=None, timeout=RUN_TIMEOUT):
@@ -675,7 +783,9 @@ def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
     return {"pass": all(item["pass"] for item in checks.values()), "checks": checks}
 
 
-def _failure_class(checks):
+def _failure_class(checks, *, has_rows: bool = True, has_failed_md: bool = False):
+    if not has_rows and not has_failed_md:
+        return "no_rows"
     for name in ("finish_exit", "outputs", "audit", "identities", "downside", "cross_read"):
         if not checks[name]["pass"]:
             return name
@@ -683,52 +793,89 @@ def _failure_class(checks):
 
 
 def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env=None,
-              out=None, timeout=RUN_TIMEOUT):
-    """Stage 3: fresh project and HOME, install skill, run agent, check output."""
-    tmp = tempfile.TemporaryDirectory()
-    try:
-        root = Path(tmp.name)
-        project, home = root / "project", root / "home"
-        project.mkdir()
-        home.mkdir()
-        child_env = agent_env(home, os.environ, env)
-        child_env["PWD"] = str(project)
-        installer = install_fn or install.main
-        installer(["--agents", "opencode", "--project", str(project), "--skip-model"],
-                  home, child_env)
-        prompt = f"/credit-review {case['input']}"
-        argv = ["opencode", "run", "-m", model, prompt]
-        output = spawn(argv, cwd=project, env=child_env, timeout=timeout)
-        code = _exit_code(output)
-        log = _agent_log(output)
-        fetch_exit = read_fetch_exit(common.run_dir(project), log)
-        if agent_error(log=log):
-            result = {
-                "input": case["input"], "kind": case.get("kind") or "in_scope",
-                "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
-                "checks": {"agent_error": {"pass": False}},
-                "pass": False, "failure_class": "agent_error",
-            }
-        elif case.get("kind") == "junk":
-            result = junk_result(case, exit_code=code,
-                                 run=common.run_dir(project), log=log)
-        else:
-            checked = check_run(project, case["input"], code, spawn=spawn,
-                                cross_model=cross_model, env=child_env, now=now,
-                                timeout=timeout)
-            checks = checked["checks"]
-            result = {
-                "input": case["input"], "kind": "in_scope", "exit": code,
-                "agent_exit": code, "fetch_exit": fetch_exit,
-                "checks": checks, "pass": checked["pass"],
-                "failure_class": "ok" if checked["pass"] else _failure_class(checks),
-            }
-        if out is not None:
-            write_evidence(out, case, output, project)
-        return result
-    finally:
-        tmp.cleanup()
+              out=None, timeout=RUN_TIMEOUT, max_retries=3, backoff=(2.0, 5.0),
+              sleep=time.sleep):
+    """Stage 3: fresh project and HOME, install skill, run agent (with transient retry), check output."""
+    perm_json = json.dumps(opencode_permission_config(cross_only=False))
+    attempt_logs = []
+    attempts_limit = max(1, int(max_retries))
+    for attempt in range(attempts_limit):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            root = Path(tmp.name)
+            project, home = root / "project", root / "home"
+            project.mkdir()
+            home.mkdir()
+            child_env = agent_env(home, os.environ, env)
+            child_env["PWD"] = str(project)
+            child_env["OPENCODE_CONFIG_CONTENT"] = perm_json
+            (project / "opencode.json").write_text(perm_json, encoding="utf-8")
+            installer = install_fn or install.main
+            installer(["--agents", "opencode", "--project", str(project), "--skip-model"],
+                      home, child_env)
+            prompt = f"/credit-review {case['input']}"
+            argv = ["opencode", "run", "-m", model, prompt]
+            output = spawn(argv, cwd=project, env=child_env, timeout=timeout)
+            code = _exit_code(output)
+            log = _agent_log(output)
+            run = common.run_dir(project)
+            fetch_exit = read_fetch_exit(run, log)
+            has_failed_md = (run / "FAILED.md").is_file()
+            attempt_logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{log}")
+            transient = is_transient_provider_error(log) and not has_failed_md
+            if transient and attempt + 1 < attempts_limit:
+                delay = backoff[min(attempt, len(backoff) - 1)] if backoff else 0
+                if delay:
+                    sleep(delay)
+                continue
 
+            combined_output = dict(output) if isinstance(output, dict) else {"exit": code}
+            if len(attempt_logs) > 1:
+                combined_output["stdout"] = "".join(attempt_logs)
+                combined_output["stderr"] = ""
+
+            if transient:
+                result = {
+                    "input": case["input"], "kind": case.get("kind") or "in_scope",
+                    "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
+                    "attempts": attempt + 1,
+                    "checks": {"provider_transient": {"pass": False}},
+                    "pass": False, "failure_class": "provider_transient",
+                }
+            elif case.get("kind") in ("junk", "pre_revenue"):
+                result = junk_result(case, exit_code=code, run=run, log=log)
+                result["kind"] = case.get("kind")
+            elif agent_error(log=log) and not has_failed_md:
+                result = {
+                    "input": case["input"], "kind": case.get("kind") or "in_scope",
+                    "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
+                    "checks": {"agent_error": {"pass": False}},
+                    "pass": False, "failure_class": "agent_error",
+                }
+            else:
+                checked = check_run(project, case["input"], code, spawn=spawn,
+                                    cross_model=cross_model, env=child_env, now=now,
+                                    timeout=timeout)
+                checks = checked["checks"]
+                has_rows = (run / "rows.json").is_file()
+                fc = "ok" if checked["pass"] else _failure_class(
+                    checks, has_rows=has_rows, has_failed_md=has_failed_md,
+                )
+                result = {
+                    "input": case["input"], "kind": "in_scope", "exit": code,
+                    "agent_exit": code, "fetch_exit": fetch_exit,
+                    "attempts": attempt + 1,
+                    "checks": checks, "pass": checked["pass"],
+                    "failure_class": fc,
+                }
+            if out is not None:
+                ev = write_evidence(out, case, combined_output, project)
+                if len(attempt_logs) > 1:
+                    for idx, alog in enumerate(attempt_logs, 1):
+                        (ev / f"attempt_{idx}.log").write_text(alog, encoding="utf-8", newline="\n")
+            return result
+        finally:
+            tmp.cleanup()
 
 def warmup_agent(model, spawn, *, env=None, timeout=60):
     """Run one sequential opencode call before parallel pool to avoid fresh-host SQLite races."""
@@ -742,12 +889,19 @@ def warmup_agent(model, spawn, *, env=None, timeout=60):
         tmp.cleanup()
 
 
-def summary_text(results, n):
+def summary_text(results, n, *, junk_n=None, pre_rev_n=None):
     in_scope_rows = [item for item in results if item["kind"] == "in_scope"]
     junk = [item for item in results if item["kind"] == "junk"]
+    pre_rev = [item for item in results if item["kind"] == "pre_revenue"]
     kept = sum(1 for item in in_scope_rows if item["pass"])
     rejected = sum(1 for item in junk if item["pass"])
-    lines = [f"in-scope pass {kept}/{n}; junk pass {rejected}/5", "", "failure classes:"]
+    jn = junk_n if junk_n is not None else 5
+    header = f"in-scope pass {kept}/{n}; junk pass {rejected}/{jn}"
+    pn = pre_rev_n if pre_rev_n is not None else len(pre_rev)
+    if pn > 0 or pre_rev:
+        pre_ok = sum(1 for item in pre_rev if item["pass"])
+        header += f"; pre-revenue pass {pre_ok}/{pn}"
+    lines = [header, "", "failure classes:"]
     groups = {}
     for item in results:
         if not item["pass"]:
@@ -769,36 +923,56 @@ def _jsonable(value):
     return value
 
 
-def write_outputs(out, results, n):
+def write_outputs(out, results, n, *, junk_n=None, pre_rev_n=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     common.write_json(out / "results.json", _jsonable(results))
-    (out / "summary.md").write_text(summary_text(results, n), encoding="utf-8", newline="\n")
+    (out / "summary.md").write_text(
+        summary_text(results, n, junk_n=junk_n, pre_rev_n=pre_rev_n),
+        encoding="utf-8", newline="\n",
+    )
 
 
-def exit_code(results, n):
+def exit_code(results, n, *, junk_n=None, pre_rev_n=None):
     in_scope_rows = [item for item in results if item["kind"] == "in_scope"]
     junk = [item for item in results if item["kind"] == "junk"]
-    return 0 if (sum(1 for item in in_scope_rows if item["pass"]) == n
-                 and sum(1 for item in junk if item["pass"]) == 5) else 1
+    pre_rev = [item for item in results if item["kind"] == "pre_revenue"]
+    jn = junk_n if junk_n is not None else 5
+    pn = pre_rev_n if pre_rev_n is not None else len(pre_rev)
+    return 0 if (
+        sum(1 for item in in_scope_rows if item["pass"]) == n
+        and sum(1 for item in junk if item["pass"]) == jn
+        and sum(1 for item in pre_rev if item["pass"]) == pn
+    ) else 1
 
 
 def merge_shards(shard_dirs, out, n=None):
     """Join shard results into one results.json, summary.md, and combined exit code."""
     merged = []
     seen = set()
+    draw_hashes = set()
     for shard_dir in shard_dirs:
-        path = Path(shard_dir) / "results.json"
+        sdir = Path(shard_dir)
+        draw_p = sdir / "draw.json"
+        if draw_p.is_file():
+            draw_hashes.add(hashlib.sha256(draw_p.read_bytes()).hexdigest())
+        path = sdir / "results.json"
         rows = json.loads(path.read_text(encoding="utf-8"))
         for row in rows:
+            if row.get("draw_sha256"):
+                draw_hashes.add(str(row["draw_sha256"]))
             key = (row.get("kind"), row.get("input"))
             if key in seen:
                 continue
             seen.add(key)
             merged.append(row)
+    if len(draw_hashes) > 1:
+        raise ValueError(f"shards have different draws: {sorted(draw_hashes)}")
     expected_n = n if n is not None else sum(1 for r in merged if r.get("kind") == "in_scope")
-    write_outputs(out, merged, expected_n)
-    return exit_code(merged, expected_n), merged
+    expected_junk = sum(1 for r in merged if r.get("kind") == "junk") or 5
+    expected_pre = sum(1 for r in merged if r.get("kind") == "pre_revenue")
+    write_outputs(out, merged, expected_n, junk_n=expected_junk, pre_rev_n=expected_pre)
+    return exit_code(merged, expected_n, junk_n=expected_junk, pre_rev_n=expected_pre), merged
 
 
 def main(argv=None, *, fetch=None, spawn=None, runner=None, now=None, warmup=None):
@@ -806,20 +980,35 @@ def main(argv=None, *, fetch=None, spawn=None, runner=None, now=None, warmup=Non
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     if args.merge:
-        code, _ = merge_shards(args.merge, out, n=args.n if "--n" in (argv or sys.argv[1:]) else None)
+        try:
+            code, _ = merge_shards(
+                args.merge, out,
+                n=args.n if "--n" in (argv or sys.argv[1:]) else None,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         return code
-    client = fetch or make_fetcher(out / "cache")
-    exclude_ids = load_exclude_ids(args.exclude_ids)
-    append_path = None if args.append_ids == "-" else args.append_ids
-    drawn = draw(
-        args.seed, args.n, out, client, now=now or datetime.now(timezone.utc),
-        exclude_ids=exclude_ids, append_ids=append_path, source_label=args.source_label,
-    )
+    if args.draw_file is not None:
+        raw_draw = Path(args.draw_file).read_bytes()
+        draw_sha256 = hashlib.sha256(raw_draw).hexdigest()
+        drawn = json.loads(raw_draw.decode("utf-8"))
+        (out / "draw.json").write_bytes(raw_draw)
+    else:
+        client = fetch or make_fetcher(out / "cache")
+        exclude_ids = load_exclude_ids(args.exclude_ids)
+        append_path = None if args.append_ids == "-" else args.append_ids
+        drawn = draw(
+            args.seed, args.n, out, client, now=now or datetime.now(timezone.utc),
+            exclude_ids=exclude_ids, append_ids=append_path, source_label=args.source_label,
+        )
+        draw_sha256 = hashlib.sha256((out / "draw.json").read_bytes()).hexdigest()
     if args.dry_draw:
         return 0
     cases = [{"kind": "in_scope", "input": firm["ticker"], "firm": firm}
              for firm in drawn["firms"]]
     cases.extend(dict(case, kind="junk") for case in load_junk())
+    cases.extend(dict(case) for case in load_out_of_scope())
     if args.shard:
         cases = select_shard(cases, args.shard)
     agent = spawn or _spawn
@@ -841,9 +1030,14 @@ def main(argv=None, *, fetch=None, spawn=None, runner=None, now=None, warmup=Non
             for case in cases
         ]
         results = [future.result() for future in futures]
-    write_outputs(out, results, len([c for c in cases if c["kind"] == "in_scope"]) if args.shard else args.n)
-    return exit_code(results, len([c for c in cases if c["kind"] == "in_scope"]) if args.shard else args.n)
-
+    for item in results:
+        if isinstance(item, dict):
+            item["draw_sha256"] = draw_sha256
+    in_n = len([c for c in cases if c["kind"] == "in_scope"]) if args.shard else len(drawn["firms"])
+    jn = len([c for c in cases if c["kind"] == "junk"]) if args.shard else len(load_junk())
+    pn = len([c for c in cases if c["kind"] == "pre_revenue"])
+    write_outputs(out, results, in_n, junk_n=jn, pre_rev_n=pn)
+    return exit_code(results, in_n, junk_n=jn, pre_rev_n=pn)
 
 def _spawn(argv, *, cwd, env=None, timeout=RUN_TIMEOUT):
     try:

@@ -6,12 +6,33 @@ import json
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import norm
-from sklearn.ensemble import BaggingClassifier, RandomForestClassifier
-from sklearn.multiclass import OneVsRestClassifier
-from sklearn.neural_network import MLPClassifier
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
-from sklearn.tree import DecisionTreeClassifier
+try:
+    from sklearn.ensemble import BaggingClassifier, RandomForestClassifier
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.svm import SVC
+    from sklearn.tree import DecisionTreeClassifier
+    HAS_SKLEARN = True
+except ImportError:
+    HAS_SKLEARN = False
+    BaggingClassifier = RandomForestClassifier = OneVsRestClassifier = None
+    MLPClassifier = SVC = DecisionTreeClassifier = None
+
+    class StandardScaler:
+        """Minimal numpy StandardScaler fallback so scipy oprobit works without sklearn."""
+        def fit(self, X, y=None):
+            X = np.asarray(X, dtype=float)
+            self.mean_ = X.mean(axis=0)
+            self.scale_ = X.std(axis=0)
+            self.scale_[self.scale_ == 0] = 1.0
+            return self
+
+        def transform(self, X):
+            return (np.asarray(X, dtype=float) - self.mean_) / self.scale_
+
+        def fit_transform(self, X, y=None):
+            return self.fit(X, y).transform(X)
 
 N_NOTCHES = 21
 

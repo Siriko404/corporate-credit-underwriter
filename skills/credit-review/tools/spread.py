@@ -160,9 +160,17 @@ def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dic
 
         tags = rule["tags"]
         overrides = rule.get("kind_overrides", {})
+        negate_tags = set(rule.get("negate_if_negative_tags") or ())
         for end in years:
             qualifying = _qualifying(companyfacts, tags, kind, end, unit,
                                      accn, overrides)
+            for tag in negate_tags:
+                if tag in qualifying:
+                    qualifying[tag] = [
+                        {**f, "val": -f["val"]}
+                        for f in qualifying[tag]
+                        if f.get("val") is not None and f["val"] < 0
+                    ]
             chosen_tag, chosen_fact = None, None
             for tag in tags:
                 if qualifying[tag]:

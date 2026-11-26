@@ -244,7 +244,8 @@ class RealShapeFeatureTest(unittest.TestCase):
                     mock.patch.object(r2_panel, "_select_ciks", return_value=list(PERMNO)), \
                     mock.patch.object(r2_panel, "_load_headers", return_value=headers), \
                     mock.patch.object(r2_panel, "_map_permnos", return_value=(dict(PERMNO), {})), \
-                    mock.patch.object(r2_panel, "read_companyfacts", return_value=docs), \
+                    mock.patch.object(r2_panel, "iter_companyfacts",
+                                      side_effect=lambda path, ciks: iter(docs.items())), \
                     mock.patch.object(r2_panel, "load_cpi", return_value={}), \
                     mock.patch.object(r2_panel, "load_market", return_value=({}, [], 0)), \
                     mock.patch.object(r2_panel, "load_events", return_value=ratings):

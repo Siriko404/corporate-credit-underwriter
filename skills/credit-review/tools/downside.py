@@ -124,10 +124,11 @@ def _debt_to_ebitda_fallback(kept: list[dict], ratios: dict) -> Decimal | None:
 def _ratio(ratios, aliases) -> Decimal | None:
     if not isinstance(ratios, dict):
         return None
-    wanted = {_ratio_key(alias) for alias in aliases}
-    for key, value in ratios.items():
-        if _ratio_key(key) in wanted:
-            return verdict.to_decimal(value)
+    by_key = {_ratio_key(key): value for key, value in ratios.items()}
+    for alias in aliases:
+        val = verdict.to_decimal(by_key.get(_ratio_key(alias)))
+        if val is not None:
+            return val
     return None
 
 
@@ -147,7 +148,19 @@ def _gaap_rows(ratios) -> list[dict]:
     return rows
 
 
-def table(kept: list[dict], ratios: dict) -> list[dict]:
+def _omitted_reason(direction: str, missing_inputs: set[str] | None) -> str | None:
+    if not missing_inputs:
+        return None
+    if direction == "maximum":
+        needed = [k for k in ("dep_amort", "operating_income", "debt_noncurrent", "debt_current") if k in missing_inputs]
+    else:
+        needed = [k for k in ("interest_expense", "operating_income", "dep_amort") if k in missing_inputs]
+    if not needed:
+        return None
+    return f"not computed (filing omits {', '.join(needed)})"
+
+
+def table(kept: list[dict], ratios: dict, *, missing_inputs: set[str] | None = None) -> list[dict]:
     covenant_rows = [
         row for row in (kept or [])
         if verdict.is_covenant(row)
@@ -178,7 +191,8 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         if not_scaled:
             falls, breach, label = _not_computed(_NOT_EBITDA), {}, "not earnings-scaled"
         elif base is None:
-            falls, breach, label = _not_computed(_NO_BASE), {}, _NO_BASE
+            reason = _omitted_reason(direction, missing_inputs) or _NO_BASE
+            falls, breach, label = _not_computed(reason), {}, reason
         else:
             falls, breach = _scaled_falls(base, direction, unit, level)
             label = "in breach at 0%" if breached else ""

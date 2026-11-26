@@ -528,7 +528,9 @@ def _run(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="R1 rating labels runner")
-    parser.add_argument("--archives", required=True)
+    parser.add_argument("--archives")
+    parser.add_argument("--moodys-csv", default=None)
+    parser.add_argument("--moodys-map", default=None)
     parser.add_argument("--lm-header")
     parser.add_argument("--ccm")
     parser.add_argument("--stocknames")

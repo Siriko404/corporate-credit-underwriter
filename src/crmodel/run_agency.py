@@ -1,4 +1,4 @@
-"""Single-command per-agency driver (sp, moodys, fitch): labels, split plan, test lock, fit, and RESULTS-A.md."""
+"""Single-command per-agency driver (sp, moodys, fitch): labels, panel, split plan, shared test lock, real model fit, and RESULTS-A.md."""
 from __future__ import annotations
 
 import argparse
@@ -6,13 +6,12 @@ import collections
 import datetime as dt
 import hashlib
 import json
-import math
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from . import metrics, moodys_csv, results
+from . import lock as shared_lock, metrics, models, moodys_csv, r1_market, results
 
 AGENCY_CANON = {
     "sp": "S&P",
@@ -20,10 +19,11 @@ AGENCY_CANON = {
     "fitch": "Fitch",
 }
 DEFAULT_MIN_LABELS = 10
-
-
-class TestLockError(RuntimeError):
-    """Raised when test rows have already been read (test_read.json exists)."""
+MARKET_UNAVAILABLE_NOTE = (
+    "Market-return covariate unavailable (r1_market vwretd check failed); "
+    "model run without market-return covariate."
+)
+TestLockError = shared_lock.TestLockError
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -93,41 +93,39 @@ def plan_split(meta_rows: list[dict], agency_key: str) -> dict:
     }
 
 
-def _naive_probs(train_notches: list[int], n_test: int) -> np.ndarray:
-    counts = np.zeros(21, dtype=float)
-    for n in train_notches:
-        if 1 <= int(n) <= 21:
-            counts[int(n) - 1] += 1.0
-    total = counts.sum()
-    dist = counts / total if total > 0 else np.full(21, 1.0 / 21.0)
-    return np.tile(dist, (n_test, 1))
+def _feature_matrix(rows: list[dict], feature_names: list[str], medians: np.ndarray | None = None):
+    raw = []
+    for r in rows:
+        src = r.get("features", r)
+        raw.append([
+            float(src[f]) if src.get(f) is not None else np.nan
+            for f in feature_names
+        ])
+    arr = np.asarray(raw, dtype=float)
+    if medians is None:
+        med = np.nanmedian(arr, axis=0)
+        med = np.where(np.isnan(med), 0.0, med)
+    else:
+        med = medians
+    filled = np.where(np.isnan(arr), med[None, :], arr)
+    return filled, med
 
 
-def _fit_simple_model(train_rows: list[dict], test_rows: list[dict], feature_names: list[str]) -> np.ndarray:
-    """Deterministic ridge-centroid softmax scorer (stdlib+numpy) used when sklearn is absent or in synthetic runs."""
-    X_tr = np.array([[float(r.get("features", r).get(f) or 0.0) for f in feature_names] for r in train_rows], dtype=float)
+def _fit_real_model(model_name: str, train_rows: list[dict], eval_rows: list[dict],
+                    feature_names: list[str], seed: int = 0) -> np.ndarray:
+    """Fit real OrderedProbit or RandomForest from crmodel.models (never a fallback scorer)."""
+    X_tr, med = _feature_matrix(train_rows, feature_names)
     y_tr = np.array([int(r["notch"]) for r in train_rows], dtype=int)
-    X_te = np.array([[float(r.get("features", r).get(f) or 0.0) for f in feature_names] for r in test_rows], dtype=float)
-    mean = X_tr.mean(axis=0)
-    std = X_tr.std(axis=0)
-    std[std == 0] = 1.0
-    Z_tr = (X_tr - mean) / std
-    Z_te = (X_te - mean) / std
-    # Ridge regression to notch + Gaussian kernel over 21 notches
-    lam = 1.0
-    A = Z_tr.T @ Z_tr + lam * np.eye(Z_tr.shape[1])
-    b = Z_tr.T @ y_tr.astype(float)
-    w = np.linalg.solve(A, b)
-    intercept = float(y_tr.mean() - mean @ (w / std))
-    preds = Z_te @ w + y_tr.mean()
-    resid = float(np.std(y_tr - (Z_tr @ w + y_tr.mean())))
-    sigma = max(resid, 0.75)
-    grid = np.arange(1, 22, dtype=float)[None, :]
-    logits = -0.5 * ((preds[:, None] - grid) / sigma) ** 2
-    logits -= logits.max(axis=1, keepdims=True)
-    probs = np.exp(logits)
-    probs /= probs.sum(axis=1, keepdims=True)
-    return probs
+    X_ev, _ = _feature_matrix(eval_rows, feature_names, medians=med)
+    if model_name == "oprobit":
+        fitted = models.OrderedProbit.fit(X_tr, y_tr, seed=seed)
+        return fitted.predict_proba(X_ev)
+    if model_name == "rf":
+        if not models.HAS_SKLEARN:
+            raise ImportError("scikit-learn is required for rf model")
+        fitted = models.RandomForest.fit(X_tr, y_tr, seed=seed)
+        return fitted.predict_proba(X_ev)
+    raise ValueError(f"unsupported model: {model_name!r}")
 
 
 def _update_results_md(path_md: Path, agency_label: str, *, status_line: str | None = None,
@@ -155,15 +153,64 @@ def _update_results_md(path_md: Path, agency_label: str, *, status_line: str | N
     path_md.write_text(updated.rstrip() + "\n", encoding="utf-8", newline="\n")
 
 
+def _build_panel_from_moodys(moodys_csv_path: Path, moodys_map: Path | None,
+                             issuers: list[dict], features_by_cik_fy: dict,
+                             out_path: Path) -> tuple[Path, dict]:
+    """Run Moody's CSV labels -> obligor-to-CIK linking -> panel JSON in one pipeline."""
+    events = moodys_csv.parse_csvs(moodys_csv_path, column_map=moodys_map)
+    link_info = moodys_csv.link_events(events, issuers)
+    rows = []
+    for ev in link_info["linked"]:
+        cik = ev["cik"]
+        fy = int(ev["action_date"][:4])
+        feats = features_by_cik_fy.get((cik, fy)) or features_by_cik_fy.get((cik, str(fy)))
+        if not feats:
+            continue
+        rows.append({
+            "agency": "Moody's",
+            "cik": cik,
+            "fy": fy,
+            "filed": ev["action_date"],
+            "notch": ev["notch"],
+            "grade": ev["grade"],
+            "features": feats,
+        })
+    _write_json(out_path, {"rows": rows, "link_rate": link_info["link_rate"]})
+    return out_path, link_info
+
+
+def _check_market_covariate(dsf_zip: Path | None, msi_parquet: Path | None,
+                            out_dir: Path, market_check_fn=None) -> bool:
+    """Return True if market-return covariate is available, False if r1_market trips vwretd check (exit 3)."""
+    if market_check_fn is not None:
+        rc = market_check_fn()
+        return rc == 0
+    if dsf_zip is None or msi_parquet is None:
+        return True
+    rc = r1_market.main([
+        "--dsf-zip", str(dsf_zip),
+        "--msi-parquet", str(msi_parquet),
+        "--out", str(out_dir / "market"),
+    ])
+    return rc == 0
+
+
 def run_agency(
     agency: str,
     *,
-    panel_path: Path | str,
+    panel_path: Path | str | None = None,
     out_dir: Path | str,
     results_md: Path | str,
     min_labels: int = DEFAULT_MIN_LABELS,
     fit_fn=None,
     build_date: str | None = None,
+    moodys_csv_path: Path | str | None = None,
+    moodys_map: Path | str | None = None,
+    issuers: list[dict] | None = None,
+    features_by_cik_fy: dict | None = None,
+    dsf_zip: Path | str | None = None,
+    msi_parquet: Path | str | None = None,
+    market_check_fn=None,
 ) -> dict:
     agency_key = agency.strip().lower()
     if agency_key not in AGENCY_CANON:
@@ -171,17 +218,44 @@ def run_agency(
     agency_label = AGENCY_CANON[agency_key]
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    panel_path = Path(panel_path)
     results_md = Path(results_md)
-    lock_path = out / "test_read.json"
 
-    # Check if test rows were already read BEFORE touching test data
-    if lock_path.is_file():
-        raise TestLockError(f"test rows already read: {lock_path}")
+    # Check shared test_read.json lock BEFORE touching test data
+    shared_lock.check_test_lock(out)
+
+    extra_notes = [moodys_csv.test_window_note(moodys_map)] if agency_key == "moodys" else []
+    link_info = None
+
+    # Optional one-command Moody's labels -> link -> panel stage
+    if panel_path is None:
+        if agency_key == "moodys" and moodys_csv_path is not None:
+            panel_path, link_info = _build_panel_from_moodys(
+                Path(moodys_csv_path),
+                Path(moodys_map) if moodys_map else None,
+                issuers or [],
+                features_by_cik_fy or {},
+                out / "panel_moodys.json",
+            )
+            extra_notes.append(
+                f"Moody's obligor link rate: {link_info['linked_obligors']}/{link_info['total_obligors']} "
+                f"({link_info['link_rate']:.1%})"
+            )
+        else:
+            raise ValueError("either --panel or raw pipeline inputs (--moodys-csv) must be provided")
+    panel_path = Path(panel_path)
+
+    # Item 19 (VWRETD): report-only when r1_market vwretd check fails (exit 3)
+    market_ok = _check_market_covariate(
+        Path(dsf_zip) if dsf_zip else None,
+        Path(msi_parquet) if msi_parquet else None,
+        out,
+        market_check_fn=market_check_fn,
+    )
+    if not market_ok:
+        extra_notes.append(MARKET_UNAVAILABLE_NOTE)
 
     # Step 1: inspect only metadata to verify link coverage and write split_plan.json BEFORE reading test rows
     meta_rows = _load_panel_meta(panel_path, agency_label)
-    extra_notes = [moodys_csv.test_window_note()] if agency_key == "moodys" else []
     if len(meta_rows) < min_labels:
         reason = f"only {len(meta_rows)} linked labels (minimum {min_labels})"
         status_line = f"{agency_key}: not linked: {reason}"
@@ -189,6 +263,7 @@ def run_agency(
             "agency": agency_label, "agency_key": agency_key,
             "status": "not_linked", "reason": reason,
             "linked_labels": len(meta_rows),
+            "link_rate": link_info["link_rate"] if link_info else None,
         }
         _write_json(out / "split_plan.json", plan)
         _update_results_md(results_md, agency_label, status_line=status_line, extra_notes=extra_notes)
@@ -202,10 +277,13 @@ def run_agency(
         _update_results_md(results_md, agency_label, status_line=status_line, extra_notes=extra_notes)
         return plan
 
+    plan["market_covariate_available"] = market_ok
+    if link_info is not None:
+        plan["link_rate"] = link_info["link_rate"]
     # Write split plan BEFORE reading any test row
     _write_json(out / "split_plan.json", plan)
 
-    # Step 2: load full panel rows and lock test_read.json on single test read
+    # Step 2: load full panel rows; split train/val first, select on validation years ONLY
     payload = json.loads(panel_path.read_text(encoding="utf-8"))
     all_rows = payload.get("rows", payload) if isinstance(payload, dict) else payload
     agency_rows = _filter_window(
@@ -215,14 +293,16 @@ def run_agency(
     train_years = set(plan["train_years"])
     val_years = set(plan["val_years"])
     test_years = set(plan["test_years"])
-    train_rows = [r for r in agency_rows if int(r.get("fy") or 0) in (train_years | val_years)]
+    train_only = [r for r in agency_rows if int(r.get("fy") or 0) in train_years]
+    val_rows = [r for r in agency_rows if int(r.get("fy") or 0) in val_years]
+    train_full = train_only + val_rows
     test_rows = [r for r in agency_rows if int(r.get("fy") or 0) in test_years]
 
-    # Write test_read.json lock immediately when test rows are read once
+    # Write shared test_read.json lock immediately when test rows are read once
     test_digest = hashlib.sha256(
         json.dumps(test_rows, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
-    _write_json(lock_path, {
+    lock_path = shared_lock.record_test_read(out, {
         "agency": agency_label,
         "agency_key": agency_key,
         "test_years": sorted(test_years),
@@ -231,42 +311,70 @@ def run_agency(
         "read_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     })
 
-    if not train_rows or not test_rows:
+    if not train_full or not test_rows:
         reason = "empty train or test split"
         status_line = f"{agency_key}: not linked: {reason}"
         _update_results_md(results_md, agency_label, status_line=status_line, extra_notes=extra_notes)
         return {"agency": agency_label, "status": "not_linked", "reason": reason}
 
-    sample_feats = train_rows[0].get("features", train_rows[0])
+    drop_feats = {"market_ret", "vwretd", "beta", "se"} if not market_ok else set()
+    sample_feats = train_full[0].get("features", train_full[0])
     feature_names = sorted(
         k for k, v in sample_feats.items()
         if k not in ("agency", "cik", "fy", "fiscal_year", "filed", "filing_date", "notch", "grade")
+        and k not in drop_feats
         and isinstance(v, (int, float))
     )
-    y_train = np.array([int(r["notch"]) for r in train_rows], dtype=int)
+
+    # Candidate models: real oprobit + rf (when sklearn installed), or explicit fit_fn
+    if isinstance(fit_fn, dict):
+        candidates = list(fit_fn.items())
+    elif callable(fit_fn):
+        candidates = [("custom", fit_fn)]
+    else:
+        candidates = [("oprobit", lambda tr, ev, fn: _fit_real_model("oprobit", tr, ev, fn))]
+        if models.HAS_SKLEARN:
+            candidates.append(("rf", lambda tr, ev, fn: _fit_real_model("rf", tr, ev, fn)))
+
+    # Select winning model strictly on validation years ONLY
+    val_scores_by_model = {}
+    if train_only and val_rows:
+        y_tr_only = np.array([int(r["notch"]) for r in train_only], dtype=int)
+        y_val = np.array([int(r["notch"]) for r in val_rows], dtype=int)
+        for mname, fn in candidates:
+            vprobs = fn(train_only, val_rows, feature_names)
+            val_scores_by_model[mname] = metrics.scores(vprobs, y_val, y_tr_only)
+        chosen_model = max(
+            val_scores_by_model,
+            key=lambda m: (val_scores_by_model[m]["cat_w1"], -val_scores_by_model[m]["log_loss7"]),
+        )
+    else:
+        chosen_model = candidates[0][0]
+
+    # Refit on train + val and score ONCE on test_rows
+    y_train = np.array([int(r["notch"]) for r in train_full], dtype=int)
     y_true = np.array([int(r["notch"]) for r in test_rows], dtype=int)
-    model_probs = (
-        fit_fn(train_rows, test_rows, feature_names)
-        if fit_fn is not None
-        else _fit_simple_model(train_rows, test_rows, feature_names)
-    )
     base_scores = metrics.baseline(y_train, y_true)
-    model_scores = metrics.scores(model_probs, y_true, y_train)
     bdate = build_date or dt.date.today().isoformat()
     train_win = [min(plan["train_years"]), max(plan["val_years"])]
     test_win = [min(plan["test_years"]), max(plan["test_years"])]
+
     all_scores = {
         (agency_label, "baseline", "set2"): {
             **base_scores, "n": len(test_rows), "train_window": train_win,
             "test_window": test_win, "build_date": bdate,
-        },
-        (agency_label, "oprobit", "set2"): {
-            **model_scores, "baseline": base_scores, "n": len(test_rows),
-            "train_window": train_win, "test_window": test_win, "build_date": bdate,
-        },
+        }
     }
+    for mname, fn in candidates:
+        probs = fn(train_full, test_rows, feature_names)
+        mscores = metrics.scores(probs, y_true, y_train)
+        all_scores[(agency_label, mname, "set2")] = {
+            **mscores, "baseline": base_scores, "n": len(test_rows),
+            "train_window": train_win, "test_window": test_win, "build_date": bdate,
+        }
+
     tmp_md = out / f"results_{agency_key}.md"
-    results.export(all_scores, ("oprobit", "set2"), out / "results_a.json", tmp_md)
+    results.export(all_scores, (chosen_model, "set2"), out / "results_a.json", tmp_md)
     table_lines = [l for l in tmp_md.read_text(encoding="utf-8").splitlines() if l.startswith("|")]
     _update_results_md(
         results_md, agency_label,
@@ -276,6 +384,10 @@ def run_agency(
     return {
         "agency": agency_label,
         "status": "ok",
+        "chosen_model": chosen_model,
+        "models_fitted": [m for m, _ in candidates],
+        "val_scores": val_scores_by_model,
+        "market_covariate_available": market_ok,
         "split_plan": plan,
         "test_read": str(lock_path),
         "results_json": str(out / "results_a.json"),
@@ -286,7 +398,11 @@ def run_agency(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Per-agency model driver (sp, moodys, fitch).")
     parser.add_argument("--agency", choices=("sp", "moodys", "fitch"), required=True)
-    parser.add_argument("--panel", type=Path, required=True)
+    parser.add_argument("--panel", type=Path, default=None)
+    parser.add_argument("--moodys-csv", type=Path, default=None)
+    parser.add_argument("--moodys-map", type=Path, default=None)
+    parser.add_argument("--dsf-zip", type=Path, default=None)
+    parser.add_argument("--msi-parquet", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--results-md", type=Path, default=Path("docs/RESULTS-A.md"))
     parser.add_argument("--min-labels", type=int, default=DEFAULT_MIN_LABELS)
@@ -298,6 +414,10 @@ def main(argv=None) -> int:
             out_dir=args.out,
             results_md=args.results_md,
             min_labels=args.min_labels,
+            moodys_csv_path=args.moodys_csv,
+            moodys_map=args.moodys_map,
+            dsf_zip=args.dsf_zip,
+            msi_parquet=args.msi_parquet,
         )
         return 0
     except TestLockError as exc:

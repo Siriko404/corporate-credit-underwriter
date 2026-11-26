@@ -17,7 +17,7 @@ _MARKER = re.compile(
     r"|\[labelled example\]"
 )
 _NUM = re.compile(
-    r"(?P<open>\()?\s*(?P<sign>-(?!\s))?\s*\$?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<open>\()?(?P<sign>(?<![A-Za-z0-9])-(?!\s))?(?:\$\s*)?(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
     r"(?P<suffix>x|:1|%|to\s+1(?:\.0+)?)?\s*(?P<close>\))?",
     re.I,
 )
@@ -197,6 +197,91 @@ def _check_entry_source(marker, entry, values):
     return [f"value {formatted} does not match source for {marker}"]
 
 
+
+def _is_verbatim_quote_span(span: str, row: dict) -> bool:
+    """True when span is a non-empty verbatim substring of the row's source quote."""
+    if not isinstance(row, dict):
+        return False
+    quote = row.get("quote")
+    if not isinstance(quote, str) or not quote.strip():
+        return False
+    needle = common.norm_space(span).casefold()
+    if not needle:
+        return False
+    return needle in common.norm_space(quote).casefold()
+
+
+def _try_consume_verbatim(line: str, seg_start: int, seg_end: int, masked: list[str],
+                          marker_spans: list, ctx: dict, consumed: set) -> None:
+    seg_markers = [mk for mk in marker_spans if seg_start <= mk[1] and mk[2] <= seg_end]
+    if len(seg_markers) != 1 or not seg_markers[0][0].startswith("[R"):
+        return
+    mk_text, mk_start, mk_end = seg_markers[0]
+    if line[mk_end:seg_end].strip():
+        return
+    span_text = line[seg_start:mk_start].strip()
+    # Strip common bullet/field prefixes like "- ", "* ", "rate "
+    for prefix in ("- ", "* ", "rate "):
+        if span_text.startswith(prefix):
+            span_text = span_text[len(prefix):].strip()
+    rid = mk_text[1:-1]
+    row = ctx["kept"].get(rid) or ctx["kept"].get(rid[1:])
+    if row is None or not _is_verbatim_quote_span(span_text, row):
+        return
+    # A bare figure is never masked: it is always checked against the ledger (L402).
+    is_bare_figure = re.fullmatch(
+        r"[\$\s\-\+\(\)\d,\.]+(?:x|:1|%|\s+(?:dollars?|thousands?|millions?|billions?|bps))?",
+        span_text,
+        re.I,
+    ) is not None
+    if not is_bare_figure:
+        for i in range(seg_start, seg_end):
+            masked[i] = " "
+        consumed.add(mk_start)
+
+
+def _mask_verbatim_spans(line: str, masked: list[str], marker_spans: list, ctx: dict) -> list:
+    """Mask table cells or bullet segments that are verbatim quote spans cited with [R#]."""
+    consumed = set()
+    if line.lstrip().startswith("|") and line.rstrip().endswith("|"):
+        pos = 0
+        while True:
+            bar = line.find("|", pos)
+            if bar == -1:
+                break
+            nxt = line.find("|", bar + 1)
+            if nxt == -1:
+                break
+            _try_consume_verbatim(line, bar + 1, nxt, masked, marker_spans, ctx, consumed)
+            pos = nxt
+        return [mk for mk in marker_spans if mk[1] not in consumed]
+    # Whole bullet line with single [R#]
+    if len(marker_spans) == 1 and marker_spans[0][0].startswith("[R"):
+        _try_consume_verbatim(line, 0, len(line), masked, marker_spans, ctx, consumed)
+        if consumed:
+            return [mk for mk in marker_spans if mk[1] not in consumed]
+    # Semicolon/colon segments on bullet lines (e.g. termsheet facility bullets)
+    if line.lstrip().startswith(("- ", "* ")):
+        colon = line.find(": ")
+        if colon != -1:
+            _try_consume_verbatim(line, 0, colon, masked, marker_spans, ctx, consumed)
+            pos = colon + 2
+        else:
+            pos = 0
+        # Check "rate <verbatim> [R#]; maturity" first in case rate_text contains semicolons
+        rate_at = line.find("; rate ", pos)
+        mat_at = line.find("; maturity ", rate_at + 1) if rate_at != -1 else -1
+        if rate_at != -1:
+            _try_consume_verbatim(line, rate_at + 2, mat_at if mat_at != -1 else len(line), masked, marker_spans, ctx, consumed)
+        while pos < len(line):
+            semi = line.find(";", pos)
+            seg_end = semi if semi != -1 else len(line)
+            _try_consume_verbatim(line, pos, seg_end, masked, marker_spans, ctx, consumed)
+            if semi == -1:
+                break
+            pos = semi + 1
+    return [mk for mk in marker_spans if mk[1] not in consumed]
+
 def _check_marker(marker, shown, line, ctx):
     if marker == "[model grade]":
         return []
@@ -263,6 +348,7 @@ def check(md: str, sources: dict) -> list[str]:
         for _, start, end in marker_spans:
             for i in range(start, end):
                 masked[i] = " "
+        marker_spans = _mask_verbatim_spans(line, masked, marker_spans, ctx)
         masked_text = "".join(masked)
         # Mask embedded literal phrases (e.g. 'in breach at 0%' inside a table cell)
         for literal in _LITERALS | ctx["literals"]:

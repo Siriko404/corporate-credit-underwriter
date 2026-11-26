@@ -272,6 +272,47 @@ def _omitted(block: dict, kept: int) -> tuple[int, int]:
     return start + int((end - start) * ratio), end
 
 
+
+MD_LINE_WIDTH = 1000
+
+
+def _wrap_md_text(text: str, width: int = MD_LINE_WIDTH) -> str:
+    """Wrap long prose lines at whitespace boundaries so grep/ripgrep JSON records stay small."""
+    out = []
+    for raw_line in text.splitlines():
+        if len(raw_line) <= width:
+            out.append(raw_line)
+            continue
+        marker_idx = raw_line.rfind("[TRUNCATED:")
+        tail = ""
+        body = raw_line
+        if marker_idx != -1:
+            tail = raw_line[marker_idx:]
+            body = raw_line[:marker_idx]
+        words = body.split(" ")
+        cur = []
+        cur_len = 0
+        wrapped = []
+        for w in words:
+            add = len(w) + (1 if cur else 0)
+            if cur and cur_len + add > width and cur_len >= width // 2:
+                wrapped.append(" ".join(cur))
+                cur = [w]
+                cur_len = len(w)
+            else:
+                cur.append(w)
+                cur_len += add
+        if cur:
+            wrapped.append(" ".join(cur))
+        if tail:
+            if wrapped:
+                wrapped[-1] = wrapped[-1] + tail
+            else:
+                wrapped.append(tail)
+        out.extend(wrapped)
+    return "\n".join(out)
+
+
 def cut(latest: list, prior: list | None, meta: dict | None = None, *,
         keywords: dict | None = None, total_cap: int = TOTAL_CAP,
         passage_cap: int = PASSAGE_CAP, max_rows: int = TABLE_ROW_CAP) -> dict:
@@ -331,7 +372,7 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
             marker = f"[TRUNCATED: omitted lines {omitted[0]}-{omitted[1]}]"
             inner = max(0, room - len(marker))
             text = text[:inner].rstrip() + marker
-        part = header + "\n" + text + "\n"
+        part = header + "\n" + _wrap_md_text(text) + "\n"
         if len(md) + len(part) > total_cap:
             break
         md += part

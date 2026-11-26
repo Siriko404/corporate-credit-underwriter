@@ -62,14 +62,20 @@ def _current_values(facts, end):
 
 
 def _total_debt(values):
-    parts = [values.get(name) for name in (
-        "debt_current", "debt_noncurrent", "short_term_borrowings"
-    )]
-    present = [float(value) for value in parts if value is not None]
-    if present:
-        return sum(present)
-    value = values.get("total_debt")
-    return None if value is None else float(value)
+    total = features.total_debt_parts(values)
+    return None if total is None else float(total)
+
+
+def compute_features(facts, end, prices=None):
+    """Compute Set 1 and Set 2 features identically to training (crmodel.features)."""
+    values = _current_values(facts, end)
+    history = _history(facts, values, end)
+    s1 = features.set1(history, prices or {})
+    s2 = features.set2({"rows": [
+        r for r in (facts.get("rows") or [])
+        if not r.get("period_end") or str(r.get("period_end"))[:10] == str(end)[:10]
+    ]})
+    return {"set1": s1, "set2": s2, "total_debt": _total_debt(values)}
 
 
 def _critical_missing(values):

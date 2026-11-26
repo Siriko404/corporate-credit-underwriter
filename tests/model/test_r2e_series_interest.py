@@ -222,7 +222,8 @@ class InterestProxyTest(unittest.TestCase):
                     mock.patch.object(r2_panel, "_load_headers", return_value=filings), \
                     mock.patch.object(r2_panel, "_map_permnos",
                                       return_value=({CIK1: STOCK1, CIK2: STOCK2}, {})), \
-                    mock.patch.object(r2_panel, "read_companyfacts", return_value=docs), \
+                    mock.patch.object(r2_panel, "iter_companyfacts",
+                                      side_effect=lambda path, ciks: iter(docs.items())), \
                     mock.patch.object(r2_panel, "load_cpi", return_value={}), \
                     mock.patch.object(r2_panel, "load_market", return_value=({}, [], 0)), \
                     mock.patch.object(r2_panel, "load_events", return_value=events):

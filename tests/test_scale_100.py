@@ -57,6 +57,9 @@ class Scale100Test(unittest.TestCase):
                 for cik in subs:
                     if url == skill_test.SUBMISSIONS_URL.format(cik=cik):
                         return subs[cik]
+                    if url == skill_test.FACTS_URL.format(cik=cik):
+                        return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+                            {"start": "2025-01-01", "end": "2025-12-31", "val": 1000000}]}}}}}
                 raise KeyError(url)
 
             excluded = skill_test.load_exclude_ids(excl)

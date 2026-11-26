@@ -142,6 +142,18 @@ def _current_ratios(per_year: dict, fy_end) -> dict:
     return out
 
 
+
+def _missing_xbrl(facts: dict, fy_end: str | None) -> set[str]:
+    if not isinstance(facts, dict) or not fy_end:
+        return set()
+    year = str(fy_end)[:4]
+    out = set()
+    for item in facts.get("no_fact") or []:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and str(item[1]).startswith(year):
+            out.add(str(item[0]))
+    return out
+
+
 def build_context(project: Path, args: dict, env: dict, now: datetime) -> dict:
     """Assemble everything the renderers need from a checked run folder."""
     run = common.run_dir(project)
@@ -167,7 +179,7 @@ def build_context(project: Path, args: dict, env: dict, now: datetime) -> dict:
         "identities": checks51.identities(by_year),
         "debt_tie": checks51.debt_tie(by_year, kept),
         "verdict": verdict.decide(kept),
-        "downside": downside.table(kept, _current_ratios(per_year, fy_end)),
+        "downside": downside.table(kept, _current_ratios(per_year, fy_end), missing_inputs=_missing_xbrl(facts, fy_end)),
         "model": model,
         "pricing": pricing_result,
         "data": data,

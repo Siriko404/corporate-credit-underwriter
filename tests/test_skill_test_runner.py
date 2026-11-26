@@ -49,10 +49,21 @@ def _submissions(sic, filings):
     return {"cik": 1000000, "sic": sic, "filings": {"recent": recent}}
 
 
+def _facts(submissions):
+    """Companyfacts with one year of USD revenue ending at each 10-K report date."""
+    rows = []
+    for end in submissions["filings"]["recent"]["reportDate"]:
+        start = f"{int(end[:4]) - 1}{end[4:]}"
+        rows.append({"start": start, "end": end, "val": 1000000})
+    return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": rows}}}}}
+
+
 def _fetcher(tickers, by_cik):
     def fetch(url):
         if url == skill_test.TICKER_URL:
             return tickers
+        if "/companyfacts/" in url:
+            return _facts(by_cik[int(re.search(r"CIK(\d+)\.json", url).group(1))])
         match = re.search(r"CIK(\d+)\.json", url)
         if not match:
             raise AssertionError(f"unexpected url {url}")

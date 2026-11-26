@@ -143,6 +143,16 @@ def _sum_terms(values, names, signs=None):
     return sum(sign * value for sign, value in zip(signs, picked))
 
 
+
+def total_debt_parts(values):
+    """Sum whichever debt balance lines are present; return None only if all are absent."""
+    parts = [values.get(name) for name in ("debt_current", "debt_noncurrent", "short_term_borrowings")]
+    present = [v for v in parts if v is not None]
+    if present:
+        return sum(present)
+    return values.get("total_debt")
+
+
 def set2(facts):
     """Compute the 19 locked GFC ratios from first-filed spread lines."""
     values = flat(facts.get("rows", [])) if isinstance(facts, dict) else {}
@@ -150,7 +160,7 @@ def set2(facts):
         "ebitda": _sum_terms(values, ["operating_income", "dep_amort"]),
         "ffo": _sum_terms(values, ["net_income", "dep_amort"]),
         "nwc": _sum_terms(values, ["current_assets", "current_liabilities"], [1, -1]),
-        "total_debt": _sum_terms(values, ["debt_current", "debt_noncurrent", "short_term_borrowings"]),
+        "total_debt": total_debt_parts(values),
         "tangible_net_worth": _sum_terms(values, ["total_equity", "goodwill", "intangibles"], [1, -1, -1]),
         "total_fixed_assets": values.get("ppe_net"),
         "total_fixed_capital": _sum_terms(values, ["total_equity", "debt_noncurrent"]),

@@ -30,7 +30,11 @@
       "InterestExpenseNonoperating",
       "InterestExpense",
       "InterestExpenseDebt",
-      "InterestExpenseDebtExcludingAmortization"
+      "InterestExpenseDebtExcludingAmortization",
+      "InterestIncomeExpenseNet"
+    ],
+    "negate_if_negative_tags": [
+      "InterestIncomeExpenseNet"
     ]
   },
   {
@@ -177,7 +181,9 @@
     "kind": "balance",
     "tags": [
       "LongTermDebtNoncurrent",
-      "LongTermDebtAndCapitalLeaseObligations"
+      "LongTermDebtAndCapitalLeaseObligations",
+      "ConvertibleDebtNoncurrent",
+      "LongTermNotesPayable"
     ]
   },
   {

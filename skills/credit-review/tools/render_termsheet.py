@@ -31,12 +31,12 @@ def _facility_bullets(ctx: dict, led) -> list[str]:
         marker = _marker(row)
         unit = row.get("unit") or "dollars"
         lines.append(
-            f"- {_name_text(led, row.get('name') or _NOT_STATED, marker)}: commitment "
+            f"- {_name_text(led, row.get('name') or _NOT_STATED, marker, row)}: commitment "
             f"{_money_fig(led, row.get('commitment'), unit, marker)}; drawn "
             f"{_money_fig(led, row.get('drawn'), unit, marker)}; availability "
             f"{_money_fig(led, row.get('availability'), unit, marker)}; letters of credit "
             f"{_money_fig(led, row.get('letters_of_credit'), unit, marker)}; rate "
-            f"{_rate_text_fig(led, row.get('rate_text'), marker)}; maturity "
+            f"{_rate_text_fig(led, row.get('rate_text'), marker, row)}; maturity "
             f"{row.get('maturity_date') or _NOT_STATED}"
         )
     return lines
@@ -52,7 +52,7 @@ def _maturity_bullets(ctx: dict, led) -> list[str]:
                 f"{_money_fig(led, row.get('amount'), row.get('unit'), marker)}"
             )
         elif row.get("kind") == "facility" and row.get("maturity_date"):
-            name = _name_text(led, row.get("name") or _NOT_STATED, marker)
+            name = _name_text(led, row.get("name") or _NOT_STATED, marker, row)
             suffix = "" if marker in name else f" {marker}"
             lines.append(f"- {name}: {row['maturity_date']}{suffix}")
     return lines
@@ -80,7 +80,7 @@ def _covenant_bullets(ctx: dict, led) -> list[str]:
         item = items.get(name, {})
         headroom = item.get("headroom")
         lines.append(
-            f"- {_name_text(led, name, _marker(row))}: {verdict.direction(row)}; level {_covenant_value(row, 'level', led)}; "
+            f"- {_name_text(led, name, _marker(row), row)}: {verdict.direction(row)}; level {_covenant_value(row, 'level', led)}; "
             f"reported {_covenant_value(row, 'reported', led)}; headroom "
             f"{_headroom_fig(led, headroom, name) if headroom is not None else _cited_free_text(led, item.get('reason') or _NOT_STATED, _marker(row))}"
         )
