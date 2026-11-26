@@ -37,6 +37,10 @@ ACCT_INPUTS_NOTE = (
     "Model inputs: accounting only (interest coverage pieces, operating margin, "
     "long-term and total debt to assets); no market inputs, so any current filer can be graded."
 )
+SET1_INPUTS_NOTE = (
+    "Model inputs: set1: the seven accounting inputs plus size, beta and se, computed into the panel from the "
+    "licensed daily stock file; the market-return covariate check is not run on the CSV-panel path."
+)
 TestLockError = shared_lock.TestLockError
 
 
@@ -499,6 +503,11 @@ def run_agency(
             extra_notes = [n for n in extra_notes
                            if n not in (MARKET_UNAVAILABLE_NOTE, MARKET_NOT_CHECKED_NOTE)]
             extra_notes.append(ACCT_INPUTS_NOTE)
+        elif input_set == "set1":
+            # The CSV panel already carries size, beta and se: "run without market-return covariate" would be false.
+            extra_notes = [n for n in extra_notes
+                           if n not in (MARKET_UNAVAILABLE_NOTE, MARKET_NOT_CHECKED_NOTE)]
+            extra_notes.append(SET1_INPUTS_NOTE)
         if f_rc == 2:
             raise TestLockError(f"r2_fit refused run for {agency_label} (exit 2)")
         if f_rc == 3:
@@ -509,7 +518,13 @@ def run_agency(
         if f_rc != 0:
             raise RuntimeError(f"r2_fit failed with exit code {f_rc}")
         fit_md = fit_dir / "RESULTS-A.md"
-        table_lines = [l for l in fit_md.read_text(encoding="utf-8").splitlines() if l.startswith("|")] if fit_md.is_file() else []
+        fit_text = fit_md.read_text(encoding="utf-8").splitlines() if fit_md.is_file() else []
+        table_lines = [l for l in fit_text if l.startswith("|")]
+        # Carry the fixed-bar verdict lines (as recorded and as amended) into the combined results.
+        start = next((i for i, l in enumerate(fit_text) if l.startswith("Fixed bar (")), None)
+        if start is not None:
+            bar_block = [l.strip() for l in fit_text[start:] if l.startswith("Fixed bar (") or l.startswith("- ")]
+            extra_notes = extra_notes + ["\n".join(bar_block)]
         _update_results_md(
             results_md, agency_label,
             table_block="\n".join(table_lines),
