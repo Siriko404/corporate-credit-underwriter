@@ -602,16 +602,21 @@ def _copy_fy_means(panel_path, out):
         shutil.copyfile(source, Path(out) / "fy_means.json")
 
 
-def _bar_markdown(result):
+def _bar_markdown(result, file_name="bar.json", verdict_label="as recorded"):
     """Per-criterion lines of the fixed bar (src/crmodel/bar.json), with its sha256."""
     names = {"beat_comparators": "beats naive baseline and ordered probit",
              "rank_ordering": "rank ordering (IG vs non-IG; weakest vs rest)",
              "notch_accuracy": "exact and within-one-notch accuracy",
              "calibration": "calibration no worse than naive"}
-    lines = [f"\nFixed bar (bar.json sha256 {result['bar_sha256']}), chosen {result['chosen']}: "
+    lines = [f"\nFixed bar ({file_name} sha256 {result['bar_sha256']}) {verdict_label}, chosen {result['chosen']}: "
              + ("PASS" if result["passed"] else "MISS") + "\n"]
     for key, label in names.items():
         lines.append(f"- {label}: {'pass' if result['criteria'][key]['pass'] else 'miss'}\n")
+    ece = result["criteria"]["calibration"].get("ece10_reported")
+    if ece:
+        fmt = lambda v: "n/a" if v is None else f"{v:.4f}"
+        lines.append(f"- ten-bin calibration error (reported, not scored): chosen {fmt(ece['chosen'])}, "
+                     f"naive {fmt(ece['naive'])}, ordered probit {fmt(ece['ordered_probit'])}\n")
     return "".join(lines)
 
 
@@ -770,6 +775,9 @@ def _run_full(args, out, agency, rows, timing):
     key = lambda name: all_scores[(agency, name, _INPUT_SET)]["scores"]
     bar_result = gate.evaluate_bar(
         agency, key(selected), base, key("ordered_probit"), chosen_name=selected)
+    bar_amended = gate.evaluate_bar(
+        agency, key(selected), base, key("ordered_probit"), chosen_name=selected,
+        bar_path=gate.BAR_AMENDED_PATH)
     _stage(timing, "test", len(test), start)
 
     start = time.monotonic()
@@ -783,11 +791,13 @@ def _run_full(args, out, agency, rows, timing):
             f"\nTest verdict ({selected}, chosen on validation): "
             + ("beats the naive baseline on all 5 pass-bar metrics."
                if verdict["passed"] else verdict["detail"]) + "\n")
-        footer += _bar_markdown(bar_result)
+        footer += (_bar_markdown(bar_result, "bar.json", "as recorded")
+                   + _bar_markdown(bar_amended, "bar_amended.json", "as amended (addendum, criterion 4 by log loss and Brier)"))
         Path(table_md).write_text(
             Path(table_md).read_text(encoding="utf-8") + footer, encoding="utf-8")
         _write_results_md(out, split_md, table_md)
     _write_json(out / "bar_result.json", bar_result)
+    _write_json(out / "bar_result_amended.json", bar_amended)
     test_scores = {
         name: {
             "scores": all_scores[(agency, name, _INPUT_SET)]["scores"],
@@ -809,6 +819,7 @@ def _run_full(args, out, agency, rows, timing):
         "gate": gate_details,
         "test_pass": bool(gate_details[selected]["passed"]),
         "bar": bar_result,
+        "bar_amended": bar_amended,
         "n": len(test),
     })
     _stage(timing, "write", len(all_scores), start)

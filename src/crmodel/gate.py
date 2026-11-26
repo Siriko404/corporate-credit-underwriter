@@ -92,6 +92,8 @@ import json
 from pathlib import Path
 
 BAR_PATH = Path(__file__).with_name("bar.json")
+# Addendum (Amendment 3): criterion 4 by log loss and Brier only; bar.json itself is never edited.
+BAR_AMENDED_PATH = Path(__file__).with_name("bar_amended.json")
 
 
 def load_bar(bar_path=None):
@@ -135,8 +137,13 @@ def evaluate_bar(agency, chosen_scores, baseline_scores, oprobit_scores=None,
     comparison is skipped only when the chosen model is the ordered probit itself.
     """
     bar, bar_sha = load_bar(bar_path)
-    if str(bar.get("version")) != "2.0":
-        raise ValueError(f"bar version {bar.get('version')!r} is not the fixed v2.0 bar")
+    version = str(bar.get("version"))
+    if version not in ("2.0", "2.1"):
+        raise ValueError(f"bar version {version!r} is neither the fixed v2.0 bar nor its v2.1 addendum")
+    if version == "2.1":
+        recorded_sha = load_bar(BAR_PATH)[1]
+        if (bar.get("amends") or {}).get("sha256") != recorded_sha:
+            raise ValueError("bar addendum does not amend the recorded bar.json")
     c, b = chosen_scores, baseline_scores
     is_op = chosen_name in OPROBIT_NAMES
     op = None if is_op else oprobit_scores
@@ -163,9 +170,14 @@ def evaluate_bar(agency, chosen_scores, baseline_scores, oprobit_scores=None,
     fw1_ok = _gt(_num(c, "F_w1"), _num(b, "F_w1")) and (is_op or _ge(_num(c, "F_w1"), _num(op, "F_w1")))
     c3_ok = bool(f0_ok and fw1_ok)
 
-    # 4. Calibration no worse than naive: log_loss7, brier7, ece10.
-    cal = {key: _le(_num(c, key), _num(b, key)) for key in ("log_loss7", "brier7", "ece10")}
+    # 4. v2.0: log_loss7, brier7 and ece10 each no higher than naive.
+    #    v2.1 addendum: log_loss7 and brier7 only; ece10 reported (chosen, naive, ordered probit), not scored.
+    scored = ("log_loss7", "brier7", "ece10") if version == "2.0" else ("log_loss7", "brier7")
+    cal = {key: _le(_num(c, key), _num(b, key)) for key in scored}
     c4_ok = all(cal.values())
+    if version == "2.1":
+        cal["ece10_reported"] = {"chosen": _num(c, "ece10"), "naive": _num(b, "ece10"),
+                                 "ordered_probit": _num(oprobit_scores, "ece10")}
 
     passed = c1_ok and c2_ok and c3_ok and c4_ok
     pick = lambda d, keys: {k: _num(d, k) for k in keys}
@@ -182,6 +194,7 @@ def evaluate_bar(agency, chosen_scores, baseline_scores, oprobit_scores=None,
         "agency": agency,
         "passed": passed,
         "bar_sha256": bar_sha,
+        "bar_version": version,
         "chosen": chosen_name,
         "criteria": criteria,
         "scores": {"chosen": pick(c, keys), "naive": pick(b, keys),

@@ -1,0 +1,34 @@
+{
+  "version": "2.1",
+  "amends": {
+    "file": "src/crmodel/bar.json",
+    "sha256": "5880a704e7f1243a3aaa65d4d0700f7c7c570393c15facb12ac3349edbf750bd"
+  },
+  "note": "Addendum (Overseer Amendment 3, 2026-11-26): written after validation numbers were seen and before any set1 test read, with the control table (RELAY/A-CONTROL-TABLE.md sha256 a03f0eede8a96770cde6ddd74518532ac295fc3796855716cc5a0be1209b7649) as the reason: no model of any agency had validation ECE no higher than the naive baseline's. Only criterion 4 changes. bar.json stays and is reported in full.",
+  "criteria": {
+    "beat_comparators": {
+      "mode": "relative",
+      "rule": "chosen beats the naive baseline (cat_w1 higher AND log_loss7 lower) and, unless the chosen model is the ordered probit, beats the ordered probit (cat_w1 higher OR log_loss7 lower)",
+      "metrics": [
+        "cat_w1",
+        "log_loss7"
+      ]
+    },
+    "rank_ordering": {
+      "mode": "relative",
+      "rule": "auc_ig_hy (investment grade notches 1-10 vs notches 11-21) and auc_weakest (notches 17-21 vs 1-16) each higher than the naive baseline (0.5) and not lower than the ordered probit; auc_weakest is skipped only when the test years hold no notch 17-21 row",
+      "ig_hy_cut_notch": 10,
+      "weakest_start_notch": 17
+    },
+    "notch_accuracy": {
+      "mode": "relative",
+      "rule": "F0 and F_w1 each higher than the naive baseline; F_w1 not lower than the ordered probit",
+      "exact_notch_metric": "F0",
+      "within_one_notch_metric": "F_w1"
+    },
+    "calibration": {
+      "mode": "relative",
+      "rule": "log_loss7 and brier7 each no higher than the naive baseline's; ece10 is reported beside the naive's and the ordered probit's and is not scored. BCBS WP14 rev.: the Brier score is not a measure of calibration accuracy, so no pure calibration measure is scored: log loss and Brier judge overall probability quality. No threshold."
+    }
+  }
+}
