@@ -421,3 +421,40 @@ REGISTRY = {
     "svm_ovr": SvmOvr,
     "svm_ovo": SvmOvo,
 }
+
+
+class TemperatureCalibrator:
+    """Post-hoc temperature scaling fitted on validation probabilities only (never test)."""
+
+    def __init__(self, temperature: float = 1.0):
+        self.temperature = max(float(temperature), 1e-3)
+
+    @classmethod
+    def fit(cls, val_proba, val_y):
+        from scipy.optimize import minimize_scalar
+        from . import metrics
+        proba = np.clip(np.asarray(val_proba, dtype=float), 1e-15, 1.0)
+        log_p = np.log(proba)
+        true_cat = [metrics.category(int(y)) for y in val_y]
+
+        def _nll(temp):
+            scaled = log_p / temp
+            scaled -= scaled.max(axis=1, keepdims=True)
+            p = np.exp(scaled)
+            p /= p.sum(axis=1, keepdims=True)
+            loss = 0.0
+            for vec, tc in zip(p, true_cat):
+                cp = metrics.category_probs(vec)
+                loss -= np.log(max(cp[tc], 1e-15))
+            return loss / len(true_cat)
+
+        res = minimize_scalar(_nll, bounds=(0.25, 5.0), method="bounded")
+        return cls(float(res.x))
+
+    def transform(self, proba):
+        arr = np.clip(np.asarray(proba, dtype=float), 1e-15, 1.0)
+        scaled = np.log(arr) / self.temperature
+        scaled -= scaled.max(axis=1, keepdims=True)
+        out = np.exp(scaled)
+        out /= out.sum(axis=1, keepdims=True)
+        return out

@@ -26,6 +26,7 @@ TYPE_MISMATCH = "covenant type does not match quote wording"
 INJECTION = "matches injection filter"
 LEVEL_ADJ = "level not within 60 characters after a limit phrase"
 REPORTED_ADJ = "reported not within 60 characters after an actual phrase"
+LEVEL_IN_QUOTE = "quote states numeric level; extract level"
 MAX_ROUNDS = 2
 _WINDOW = 60
 _PRIOR_KINDS = frozenset({"covenant"})
@@ -107,13 +108,28 @@ def _is_prior(passage: dict) -> bool:
     return passage is not None and passage.get("filing") == "prior"
 
 
+_ZERO_FACILITY_RE = re.compile(
+    r"\b(?:no\s+(?:borrowings|amounts|loans|advances|balance|debt|letters\s+of\s+credit)|none\s+outstanding|undrawn|nil|zero)\b",
+    re.IGNORECASE,
+)
+
+
 def _missing_number(row: dict, allowed: list[Decimal]) -> str | None:
     """The first numeric field whose printed value is not in the quote, as written in rows.json."""
+    quote = common.norm_space(row.get("quote") or "")
     for field in _NUMERIC_FIELDS.get(row["kind"], ()):
         value = row.get(field)
         if value is None:
             continue
-        if any(number not in allowed for number in common.numbers_in(str(value))):
+        nums = common.numbers_in(str(value))
+        if any(number not in allowed for number in nums):
+            if (
+                row.get("kind") == "facility"
+                and field in ("drawn", "letters_of_credit")
+                and nums == [Decimal(0)]
+                and _ZERO_FACILITY_RE.search(quote)
+            ):
+                continue
             return str(value)
     return None
 
@@ -197,22 +213,54 @@ def _number_after(text: str, pattern: re.Pattern, value: Decimal) -> bool:
     return False
 
 
+_PRENOMINAL_LIMIT_RE = re.compile(r"\b(?:minimum|maximum)\b", re.IGNORECASE)
+_PRENOMINAL_WINDOW = 25
+
+
+def _number_before_limit(text: str, value: Decimal) -> bool:
+    """True when ``value`` immediately precedes 'minimum'/'maximum' (e.g. '$10.0 million minimum')."""
+    for match in _PRENOMINAL_LIMIT_RE.finditer(text):
+        head = text[max(0, match.start() - _PRENOMINAL_WINDOW):match.start()]
+        numbers = common.numbers_in(head)
+        if numbers and numbers[-1] == value:
+            return True
+    return False
+
+
+def _quote_has_numeric_limit(text: str) -> bool:
+    """True when a covenant quote states a numeric limit right after or before a limit phrase."""
+    for match in _LIMIT_RE.finditer(text):
+        tail = text[match.end():]
+        first = re.search(r"\d", tail)
+        if first is not None and first.start() <= _WINDOW and common.numbers_in(tail):
+            return True
+    for match in _PRENOMINAL_LIMIT_RE.finditer(text):
+        head = text[max(0, match.start() - _PRENOMINAL_WINDOW):match.start()]
+        if common.numbers_in(head):
+            return True
+    return False
+
+
 def _adjacency(row: dict, quote: str) -> str | None:
     """Keep level and reported distinguishable when a quote prints both numbers."""
     if row["kind"] != "covenant":
         return None
     level, reported = row.get("level"), row.get("reported")
-    if level is None or reported is None:
+    if level is None:
+        if not row.get("not_reported_reason") and _quote_has_numeric_limit(quote):
+            return LEVEL_IN_QUOTE
+        return None
+    if reported is None:
         return None
     level_value, reported_value = Decimal(str(level)), Decimal(str(reported))
     reported_quote = common.norm_space(row.get("reported_quote") or "")
     if reported_quote:
-        if not _number_after(quote, _LIMIT_RE, level_value):
+        if not (_number_after(quote, _LIMIT_RE, level_value) or _number_before_limit(quote, level_value)):
             return LEVEL_ADJ
         if not _number_after(reported_quote, _ACTUAL_RE, reported_value):
             return REPORTED_ADJ
     elif _LIMIT_RE.search(quote) and _ACTUAL_RE.search(quote):
-        if not _number_after(quote, _LIMIT_RE, level_value):
+        if not (_number_after(quote, _LIMIT_RE, level_value) or _number_before_limit(quote, level_value)):
             return LEVEL_ADJ
         if not _number_after(quote, _ACTUAL_RE, reported_value):
             return REPORTED_ADJ

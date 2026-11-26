@@ -275,7 +275,9 @@ class MissingInputsTest(unittest.TestCase):
             "CREDIT_REVIEW_PRICE_DIR": str(price_dir),
         }
         result = infer.grade(_facts(), _meta(), model_dir, env)
-        expected = "Model grades: not computed (no licensed price data for 2025-12-31)"
+        # Amendment 2 (owner, 2026-11-26): the stated reason names the licensed data end year.
+        expected = ("Model grades: not computed for FY end 2025-12-31 "
+                    "(no licensed market data for any fiscal year to 2025)")
         self.assertEqual(result["state"], "no price")
         self.assertEqual(result["lines"], [expected])
         self.assertEqual(result["grades"], [])

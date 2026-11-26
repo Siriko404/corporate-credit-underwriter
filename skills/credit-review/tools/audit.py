@@ -379,14 +379,25 @@ def check(md: str, sources: dict) -> list[str]:
             for i in range(match.start(), match.end()):
                 masked[i] = " "
         masked_text = "".join(masked)
-        marker_ends = {end for _, _, end in marker_spans}
+        marker_by_end = {end: mk for mk, _, end in marker_spans}
         tokens = []
         for m in _NUM.finditer(masked_text):
             raw = m.group(0).strip()
             has_sign = bool(m.group("sign"))
-            if has_sign and m.start("sign") in marker_ends:
-                raw = raw.lstrip("-").strip()
-                has_sign = False
+            if has_sign and m.start("sign") in marker_by_end and tokens:
+                prev_raw = tokens[-1][0]
+                prev_num = re.search(r"\d[\d,]*(?:\.\d+)?", prev_raw)
+                cur_num = m.group("num")
+                mk_text = marker_by_end[m.start("sign")]
+                row_id = mk_text[1:-1] if mk_text.startswith("[R") and mk_text.endswith("]") else ""
+                row_obj = (ctx.get("kept") or {}).get(row_id) if isinstance(ctx, dict) else None
+                quote_str = str((row_obj or {}).get("quote") or "") + " " + str((row_obj or {}).get("reported_quote") or "")
+                if prev_num and re.search(
+                    rf"{re.escape(prev_num.group(0))}\s*-\s*{re.escape(cur_num)}",
+                    quote_str,
+                ):
+                    raw = raw.lstrip("-").strip()
+                    has_sign = False
             tokens.append((
                 raw, m.start("num"), m.end("num"),
                 has_sign, bool(m.group("open") and m.group("close")),

@@ -15,6 +15,9 @@ from . import features
 
 _NOT_GRADED = "Model grades: not graded (missing: {names})"
 _NO_PRICE = "Model grades: not computed (no licensed price data for {date})"
+# Amendment 2 (owner, 2026-11-26): grade from the latest fiscal year the licensed prices cover.
+_NO_LICENSED = "no licensed market data for any fiscal year to {year}"
+_AS_OF = "as of FY{fy} (licensed market data ends {data_end})"
 _CAVEAT = "scores come from agency-rated companies; an unrated company may differ"
 _CRITICAL = ("interest_expense", "total_debt", "operating_income", "total_assets")
 _MARKET = ("size", "beta", "se")
@@ -52,13 +55,45 @@ def _end_date(facts, meta):
     raise ValueError("missing fiscal year end")
 
 
+def runtime_versions() -> dict[str, str]:
+    """Return runtime library versions used to guard against sklearn unpickle drift (G4)."""
+    import sys as _sys
+    import scipy as _scipy
+    out = {
+        "python": f"{_sys.version_info.major}.{_sys.version_info.minor}",
+        "numpy": getattr(np, "__version__", ""),
+        "scipy": getattr(_scipy, "__version__", ""),
+    }
+    try:
+        import sklearn as _sk
+        out["scikit-learn"] = getattr(_sk, "__version__", "")
+    except ImportError:
+        out["scikit-learn"] = ""
+    if joblib is not None:
+        out["joblib"] = getattr(joblib, "__version__", "")
+    return out
+
+
+def check_versions(recorded: dict | None) -> str | None:
+    """Return mismatch reason if recorded sklearn/library version differs from runtime, else None."""
+    if not isinstance(recorded, dict) or not recorded:
+        return None
+    cur = runtime_versions()
+    for pkg in ("scikit-learn", "joblib"):
+        rec = str(recorded.get(pkg) or "").strip()
+        now = str(cur.get(pkg) or "").strip()
+        if rec and now != rec:
+            return f"version mismatch ({pkg}: fitted {rec}, runtime {now or 'missing'})"
+    return None
+
+
 def _current_values(facts, end):
     rows = list(facts.get("rows") or [])
     dated = [row for row in rows if row.get("period_end")]
     current = [
         row for row in dated if str(row.get("period_end"))[:10] == end
     ] if dated else rows
-    return features.flat(current)
+    return features.normalize_accounting(features.flat(current))
 
 
 def _total_debt(values):
@@ -132,6 +167,9 @@ def _permno(model_dir, cik):
     return None
 
 
+_PRICE_CACHE = {}
+
+
 def _prices(env):
     raw = env.get("CREDIT_REVIEW_PRICE_DIR") if isinstance(env, dict) else None
     if not raw:
@@ -139,7 +177,12 @@ def _prices(env):
     path = Path(raw) / "prices.json"
     if not path.is_file():
         return {}
+    stamp = (str(path), path.stat().st_mtime_ns)
+    if stamp in _PRICE_CACHE:
+        return _PRICE_CACHE[stamp]
     payload = _read_json(path)
+    _PRICE_CACHE.clear()
+    _PRICE_CACHE[stamp] = payload
     cpi = payload.get("cpi") or {}
     payload["cpi"] = {
         int(year) if str(year).isdigit() else year: value
@@ -148,12 +191,77 @@ def _prices(env):
     return payload
 
 
-def _has_price_row(prices, stock_key, end):
+def _data_end(prices):
+    """Last day of the licensed daily index in the price file, or None."""
+    days = [str(row[0])[:10] for row in (prices.get("index") or []) if row]
+    return max(days) if days else None
+
+
+def _runtime_link(prices, cik, day):
+    """Stock key valid on day from the price file's CIK links (Compustat+CCM rules of r1_labels)."""
+    links = prices.get("links") or {}
+    raw = str(cik or "")
+    for key in (raw.zfill(10), raw, str(int(raw)) if raw.isdigit() else raw):
+        windows = links.get(key)
+        if windows:
+            hits = {str(w[0]) for w in windows if str(w[1])[:10] <= day <= str(w[2])[:10]}
+            return hits.pop() if len(hits) == 1 else None
+    return None
+
+
+def _stock_key(model_dir, prices, cik, day):
+    return _runtime_link(prices, cik, day) or _permno(model_dir, cik)
+
+
+def _annual_ends(facts, end):
+    """Fiscal year ends in facts (balance-sheet dates of total assets), newest first, on or before end."""
+    ends = {str(row.get("period_end"))[:10] for row in facts.get("rows") or []
+            if row.get("line") == "total_assets" and row.get("period_end")}
+    ends.add(str(end)[:10])
+    return sorted((e for e in ends if e <= str(end)[:10]), reverse=True)
+
+
+def _cpi_at(prices, day, fy):
+    monthly = prices.get("cpi_monthly") or {}
+    if monthly:
+        eligible = [m for m in sorted(monthly) if m <= str(day)[:7]]
+        if eligible:
+            return float(monthly[eligible[-1]])
+    value = (prices.get("cpi") or {}).get(fy)
+    return float(value) if value is not None else None
+
+
+def _fy_means(model_dir, fy):
+    """Cross-sectional mean of raw beta and se for fiscal year fy in the training panel (build_panel._standardize)."""
+    path = Path(model_dir) / "fy_means.json"
+    if not path.is_file():
+        return None
+    entry = _read_json(path).get(str(fy))
+    if not isinstance(entry, dict) or not entry.get("beta") or not entry.get("se"):
+        return None
+    return {"beta": float(entry["beta"]), "se": float(entry["se"])}
+
+
+def _price_gap_status(prices, stock_key, end):
+    """Return (ok, detail_reason) checking MAX_PRICE_GAP_DAYS between last price row and fy_end."""
+    from datetime import date as _date
     stocks = prices.get("stocks") or {}
     rows = stocks.get(stock_key)
     if rows is None:
         rows = stocks.get(int(stock_key)) if str(stock_key).isdigit() else None
-    return any(str(row[0])[:10] <= end for row in (rows or []))
+    eligible = [str(row[0])[:10] for row in (rows or []) if str(row[0])[:10] <= end]
+    if not eligible:
+        return False, f"no price row on or before {end}"
+    last_day = max(eligible)
+    gap = (_date.fromisoformat(end) - _date.fromisoformat(last_day)).days
+    if gap > features.MAX_PRICE_GAP_DAYS:
+        return False, f"last price {last_day} exceeds {features.MAX_PRICE_GAP_DAYS}-day max gap for {end}"
+    return True, ""
+
+
+def _has_price_row(prices, stock_key, end):
+    ok, _ = _price_gap_status(prices, stock_key, end)
+    return ok
 
 
 def _selected(model_dir):
@@ -211,9 +319,18 @@ def _load_artifact(path):
         if not names:
             raise ValueError("model artifact lacks a model or feature order")
         return model, list(names), embedded
+    ver_file = path.parents[1] / "model_versions.json"
+    if ver_file.is_file():
+        mismatch = check_versions(_read_json(ver_file))
+        if mismatch:
+            raise RuntimeError(mismatch)
     if joblib is None:
         raise ImportError("joblib is required to load .joblib model artifacts")
     payload = joblib.load(path)
+    if isinstance(payload, dict) and payload.get("versions"):
+        mismatch = check_versions(payload["versions"])
+        if mismatch:
+            raise RuntimeError(mismatch)
     if isinstance(payload, dict):
         model = payload.get("model", payload.get("estimator"))
         names = payload.get("features")
@@ -268,8 +385,10 @@ def _not_graded(names):
     )
 
 
-def _no_price(end):
-    return _result("no price", [_NO_PRICE.format(date=end)], [], date=end)
+def _no_price(end, reason=""):
+    reason = reason or f"no licensed price data for {end}"
+    line = f"Model grades: not computed for FY end {end} ({reason})"
+    return _result("no price", [line], [], date=end, reason=reason)
 
 
 def _probabilities(model, matrix):
@@ -311,7 +430,7 @@ def _category(notch, table):
 
 
 def _number(value):
-    return format(float(value), ".12g")
+    return format(round(float(value), 4), ".4g")
 
 
 def _window(value):
@@ -326,7 +445,9 @@ def _score_lines(row, agency, model_name, input_set):
     scores = row.get("scores") or {}
     baselines = row.get("baseline") or {}
     lines = []
-    for metric, label in _SCORE_LABELS.items():
+    _SUMMARY_METRICS = ("F0", "DC", "cat_w1", "log_loss7", "ece10")
+    for metric in _SUMMARY_METRICS:
+        label = _SCORE_LABELS[metric]
         if metric not in scores:
             continue
         comparison = " vs baseline" if metric in baselines else ""
@@ -367,18 +488,49 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
     end = _end_date(facts, meta)
     values = _current_values(facts, end)
     missing = _critical_missing(values)
-    if missing:
-        return _not_graded(missing)
 
     model_name, input_set, rows = _selected(model_dir)
+    if missing and input_set != "set1":
+        return _not_graded(missing)
     disclosure = ""
+    as_of = ""
     if input_set == "set1":
-        stock_key = _permno(model_dir, meta.get("cik") or facts.get("cik"))
         prices = _prices(env)
-        if stock_key is None or not _has_price_row(prices, stock_key, end):
-            return _no_price(end)
-        history = _history(facts, values, end)
+        data_end = _data_end(prices)
+        cik = meta.get("cik") or facts.get("cik")
+        chosen = None
+        for candidate in _annual_ends(facts, end):
+            stock_key = _stock_key(model_dir, prices, cik, candidate)
+            if stock_key is None:
+                continue
+            price_ok, _reason = _price_gap_status(prices, stock_key, candidate)
+            if price_ok:
+                chosen = (candidate, stock_key)
+                break
+        if chosen is None:
+            year = data_end[:4] if data_end else "?"
+            return _no_price(end, reason=_NO_LICENSED.format(year=year))
+        end_used, stock_key = chosen
+        values = _current_values(facts, end_used)
+        missing = _critical_missing(values)
+        if missing:
+            return _not_graded(missing)
+        history = _history(facts, values, end_used)
         history[-1]["stock_key"] = stock_key
+        fy_used = history[-1]["fy"]
+        # Training divisors (build_panel._standardize, copied by r2_fit): a model dir that has fy_means.json
+        # must hold the graded fiscal year; a model dir without it keeps the price file's fy_means (legacy).
+        if (Path(model_dir) / "fy_means.json").is_file():
+            means_fy = _fy_means(model_dir, fy_used)
+            if means_fy is None:
+                return _not_graded([f"training-year mean of beta and se for FY{fy_used}"])
+        else:
+            means_fy = prices.get("fy_means") or {}
+        local = dict(prices)
+        local["cpi"] = {**(prices.get("cpi") or {}), fy_used: _cpi_at(prices, end_used, fy_used)}
+        local["fy_means"] = means_fy
+        as_of = _AS_OF.format(fy=fy_used, data_end=data_end)
+        prices = local
         computed = features.set1(history, prices)
         pieces = computed["coverage_pieces"]
         raw_values = {
@@ -474,7 +626,8 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
         })
         lines.append(
             f"Model grades: {agency} predicted {grade_name} "
-            f"(notch {notch}, category {category}) "
+            + (f"{as_of} " if as_of else "")
+            + f"(notch {notch}, category {category}) "
             f"[data:model_grades.json#{agency}.notch]"
         )
         training = _window(row["train_window"])
@@ -506,4 +659,4 @@ def grade(facts: dict, meta: dict, model_dir: Path, env: dict) -> dict:
                 f"Model grades: {disclosure} [data:model_inputs.json#n_years]"
             )
         lines.append(_CAVEAT)
-    return _result("graded", lines, grades, imputed=missing_noncritical)
+    return _result("graded", lines, grades, imputed=missing_noncritical, as_of=as_of)

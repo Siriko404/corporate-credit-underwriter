@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import importlib
+import json
+import os
 import re
+import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import scale
@@ -47,7 +52,9 @@ def _no_price(result: dict, meta: dict) -> dict:
         date = _first(meta, "period_end", "fiscal_year_end", "date", "as_of")
     if date is None:
         raise ValueError
-    line = f"Model grades: not computed (no licensed price data for {date})"
+    reason = _first(result, "reason")
+    line = (f"Model grades: not computed for FY end {date} ({reason})" if reason
+            else f"Model grades: not computed (no licensed price data for {date})")
     return _result("no price", [line], [])
 
 
@@ -163,7 +170,42 @@ def _dispatch(result: dict, meta: dict) -> dict:
     return _not_available()
 
 
+_ALLOWED_BOUNDARY_KEYS = frozenset({
+    "state", "grades", "reason", "lines", "date", "missing",
+})
+
+
+def _call_grade_boundary(cmd_str: str, facts: dict, meta: dict) -> dict:
+    """Invoke external leak-free grade boundary command (W8c) with only public facts + meta."""
+    with tempfile.TemporaryDirectory() as tmp:
+        # The boundary runs as the data user: it must read these two public files (SEC facts and meta only).
+        os.chmod(tmp, 0o755)
+        fp = Path(tmp) / "facts.json"
+        mp = Path(tmp) / "meta.json"
+        fp.write_text(json.dumps(facts), encoding="utf-8")
+        mp.write_text(json.dumps(meta), encoding="utf-8")
+        os.chmod(fp, 0o644)
+        os.chmod(mp, 0o644)
+        argv = shlex.split(cmd_str) + ["--facts", str(fp), "--meta", str(mp)]
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(f"grade boundary exit {proc.returncode}")
+        raw = json.loads(proc.stdout)
+        if not isinstance(raw, dict):
+            raise TypeError("grade boundary output is not a dict")
+        # Defensive strip of any forbidden licensed keys
+        cleaned = {k: v for k, v in raw.items() if k in _ALLOWED_BOUNDARY_KEYS}
+        return _dispatch(cleaned, meta)
+
+
 def grades(facts: dict, meta: dict, env: dict, importer=importlib.import_module) -> dict:
+    boundary_cmd = env.get("CREDIT_REVIEW_GRADE_CMD") if isinstance(env, dict) else None
+    if boundary_cmd:
+        try:
+            return _call_grade_boundary(str(boundary_cmd), facts, meta)
+        except Exception as exc:
+            _model_error(exc)
+            return _not_available()
     raw_dir = env.get("CREDIT_REVIEW_MODEL_DIR") if isinstance(env, dict) else None
     if not raw_dir:
         return _not_available()

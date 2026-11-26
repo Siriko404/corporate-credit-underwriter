@@ -14,7 +14,9 @@ import json
 import os
 import random
 import re
+import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -50,6 +52,7 @@ DEFAULT_AGENT = "opencode-go/hungerg-free"
 DEFAULT_CROSS = "opencode-go/longcat-2.5-free"
 MAX_REQUESTS_PER_SECOND = 5
 RUN_TIMEOUT = 20 * 60
+STALL_TIMEOUT = 300
 SIC_EXCLUDED = ((4900, 4999), (6000, 6999))
 AGE_MONTHS = 18
 _FILING_KEYS = ("accessionNumber", "form", "filingDate", "reportDate", "primaryDocument")
@@ -133,6 +136,7 @@ def parse_args(argv=None):
     parser.add_argument("--agent-model", default=DEFAULT_AGENT)
     parser.add_argument("--cross-model", default=DEFAULT_CROSS)
     parser.add_argument("--timeout", type=int, default=RUN_TIMEOUT)
+    parser.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT)
     parser.add_argument("--exclude-ids", default="-")
     parser.add_argument("--append-ids", default="-")
     parser.add_argument("--source-label", default="skill_test")
@@ -260,8 +264,24 @@ def draw(seed, n, out, fetch, *, now=None, exclude_ids=None, append_ids=None,
     """Stage 1: seeded draw of in-scope filers; reproducible and cached."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    excluded = set(exclude_ids or ())
-    entries = ticker_entries(fetch(TICKER_URL))
+    excluded_ciks: set[int] = set()
+    for x in (exclude_ids or ()):
+        s = str(x).strip()
+        if s.isdigit():
+            excluded_ciks.add(int(s))
+    raw_entries = ticker_entries(fetch(TICKER_URL))
+    by_cik: dict[int, dict] = {}
+    for ent in raw_entries:
+        cik = int(ent["cik"])
+        cand = {**ent, "cik": cik}
+        prev = by_cik.get(cik)
+        if prev is None or (
+            "-" in cand["ticker"], len(cand["ticker"]), cand["ticker"]
+        ) < (
+            "-" in prev["ticker"], len(prev["ticker"]), prev["ticker"]
+        ):
+            by_cik[cik] = cand
+    entries = [by_cik[k] for k in sorted(by_cik)]
     random.Random(seed).shuffle(entries)
     rules = _tag_rules()
     firms, rejected = [], []
@@ -274,7 +294,7 @@ def draw(seed, n, out, fetch, *, now=None, exclude_ids=None, append_ids=None,
     for entry in entries:
         if len(firms) >= n:
             break
-        if entry["cik"] in excluded:
+        if int(entry["cik"]) in excluded_ciks:
             _reject(entry["ticker"], "excluded id")
             continue
         url = SUBMISSIONS_URL.format(cik=entry["cik"])
@@ -642,6 +662,9 @@ def _norm_level(level):
 
 def _norm_covenant_name(name):
     text = common.norm_space(str(name or "")).casefold()
+    stripped = re.sub(r"\s*\([^)]*\)\s*$", "", text).strip()
+    if stripped:
+        text = stripped
     changed = True
     while changed:
         changed = False
@@ -845,7 +868,8 @@ def cross_read_prompt(ticker):
     return (
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
-        "Covenants: financial maintenance with numeric level only; skip negative covenants and default/prepayment triggers. "
+        "Extract EVERY current covenant with numeric level in every passage (maintenance, liquidity, step-ups, incurrence/basket ratio tests), one row per covenant/level. "
+        "Clean name without parenthetical agreement tag. Skip repaid/terminated agreements, negative covenants without numeric level, default/prepayment triggers. "
         'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
         '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
         '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'
@@ -922,6 +946,238 @@ def cross_read(project, ticker, model, spawn, *, env=None, timeout=RUN_TIMEOUT):
     return {**compared, "pass": code == 0 and compared["pass"], "exit": code,
             "rows_file": str(rows_path)}
 
+
+_PRICING_UNITS = {
+    "dollar": Decimal(1), "dollars": Decimal(1),
+    "thousand": Decimal(1000), "thousands": Decimal(1000),
+    "million": Decimal(1000000), "millions": Decimal(1000000),
+    "billion": Decimal(1000000000), "billions": Decimal(1000000000),
+}
+
+
+def _section_text(review_text: str, prefix: str) -> str:
+    idx = review_text.find(prefix)
+    if idx < 0:
+        return ""
+    rest = review_text[idx:]
+    nxt = rest.find("\n## ", len(prefix))
+    return rest[:nxt] if nxt > 0 else rest
+
+
+def pricing_check(project, ticker, *, env=None):
+    """W9(1) / P5: Independently recompute review Section 7 pricing figures from saved run files."""
+    run = common.run_dir(Path(project))
+    review_path = run / f"review_{ticker}.md"
+    checked_path = run / "checked.json"
+    meta_path = run / "meta.json"
+    if not (review_path.is_file() and checked_path.is_file() and meta_path.is_file()):
+        return {"pass": False, "reason": "missing saved run files for pricing check", "mismatches": []}
+    review = review_path.read_text(encoding="utf-8")
+    sec7 = _section_text(review, "## 7.")
+    if not sec7:
+        return {"pass": False, "reason": "missing Section 7 in review", "mismatches": []}
+    checked = json.loads(checked_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    kept = [r for r in (checked.get("kept") or []) if isinstance(r, dict)]
+
+    data_dir = _ROOT / "skills" / "credit-review" / "data"
+    assump = json.loads((data_dir / "pricing_assumptions.json").read_text(encoding="utf-8"))
+    rw_tbl = json.loads((data_dir / "risk_weights.json").read_text(encoding="utf-8"))["weights"]
+    pd_tbl = json.loads((data_dir / "pd_table.json").read_text(encoding="utf-8"))
+    pd_cats = pd_tbl.get("categories") or pd_tbl.get("pd") or {}
+
+    # Independent largest facility amount
+    facs = [r for r in kept if r.get("kind") == "facility"]
+    def _fusd(r, fld):
+        v = r.get(fld)
+        if v is None:
+            return Decimal(0)
+        return Decimal(str(v)) * _PRICING_UNITS.get(str(r.get("unit") or "dollars").lower(), Decimal(1))
+
+    largest = sorted(facs, key=lambda r: (-_fusd(r, "commitment"), -_fusd(r, "drawn"), str(r.get("name") or "")))[0] if facs else None
+    exp_amount = _fusd(largest, "commitment") if largest is not None else Decimal(0)
+
+    mismatches = []
+    # Check amount consistency
+    if exp_amount <= 0:
+        if "not computed (no amount)" not in sec7:
+            mismatches.append("expected 'not computed (no amount)' when no facility commitment > 0")
+        return {"pass": not mismatches, "reason": "; ".join(mismatches), "mismatches": mismatches}
+    if "not computed (no amount)" in sec7:
+        mismatches.append(f"review says 'not computed (no amount)' but largest facility commitment is {exp_amount}")
+
+    # Parse grade line from Section 7 if present
+    m_grade = re.search(r"^- grade:\s*([^\s\[]+)", sec7, re.M)
+    if not m_grade:
+        return {"pass": not mismatches, "reason": "; ".join(mismatches), "mismatches": mismatches}
+    grade_str = m_grade.group(1).strip()
+    import scale as _scale
+    notch_num = _scale.notch("S&P", grade_str) or _scale.notch("Moody's", grade_str) or _scale.notch("Fitch", grade_str)
+    if notch_num is None:
+        return {"pass": not mismatches, "reason": "; ".join(mismatches), "mismatches": mismatches}
+    cat = _scale.category(notch_num)
+    if cat not in pd_cats:
+        return {"pass": not mismatches, "reason": "; ".join(mismatches), "mismatches": mismatches}
+
+    pd_v = Decimal(str(pd_cats[cat]))
+    lgd = Decimal(str(assump["LGD"]))
+    cap_ratio = Decimal(str(assump["capital_ratio"]))
+    roe_t = Decimal(str(assump["ROE_target"]))
+    op_cost = Decimal(str(assump["operating_cost"]))
+    fund = Decimal(str(assump["funding_cost"]))
+    rw = Decimal(str(rw_tbl.get(cat, rw_tbl["unrated"])))
+
+    el = pd_v * lgd
+    cpd = rw * cap_ratio
+    cap_chg = cpd * (roe_t - fund)
+    floor = fund + el
+    req_rate = max(floor, fund + el + cap_chg + op_cost)
+
+    def _check_pct(label, expected_dec):
+        pat = re.search(rf"^- {re.escape(label)}:\s*([+-]?\d+(?:\.\d+)?)%", sec7, re.M)
+        if pat:
+            got = Decimal(pat.group(1)) / Decimal(100)
+            if abs(got - expected_dec) > Decimal("0.0005"):
+                mismatches.append(f"{label}: review={got:.4%}, expected={expected_dec:.4%}")
+
+    _check_pct("PD", pd_v)
+    _check_pct("expected_loss", el)
+    _check_pct("required_rate", req_rate)
+    return {"pass": not mismatches, "reason": "; ".join(mismatches), "mismatches": mismatches}
+
+
+_NO_LICENSED_PREFIX = "no licensed market data for any fiscal year to "
+
+
+def model_grade_check(project, ticker, *, env=None):
+    """W9(2), Amendment 2: recompute the grade from saved facts.json + meta.json through the same entry point.
+
+    Pass only when (a) graded and every recomputed grade line is in Section 6 verbatim, or (b) no price with the
+    true reason "no licensed market data for any fiscal year to <year>" and that exact line in Section 6.
+    Not graded or any other state fails (a listed filer with no grade is a FAIL). "Not available" (no model
+    on this device) fails only when CREDIT_REVIEW_REQUIRE_GRADE=1 (set for the scored fresh-100 run).
+    """
+    import model_gate as _mg
+    run = common.run_dir(Path(project))
+    review_path = run / f"review_{ticker}.md"
+    facts_path = run / "facts.json"
+    meta_path = run / "meta.json"
+    if not (review_path.is_file() and facts_path.is_file() and meta_path.is_file()):
+        return {"pass": False, "reason": "missing saved run files for model_grade check", "state": "error"}
+    sec6 = _section_text(review_path.read_text(encoding="utf-8"), "## 6.") or ""
+    facts = json.loads(facts_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    recomp = _mg.grades(facts, meta, dict(os.environ if env is None else env))
+    state = recomp.get("state")
+    lines = [str(x) for x in (recomp.get("lines") or [])]
+    if state == "graded":
+        grade_lines = [x for x in lines if re.match(r"^Model grades: .+ predicted ", x)]
+        missing = [x for x in grade_lines if x not in sec6.splitlines()]
+        ok = bool(grade_lines) and not missing and len(grade_lines) == len(recomp.get("grades") or [])
+        return {"pass": ok, "state": state, "grades": recomp.get("grades") or [],
+                "reason": "" if ok else f"grade lines not in Section 6 verbatim: {missing or 'none recomputed'}"}
+    if state == "no price":
+        line = lines[0] if lines else ""
+        true_reason = _NO_LICENSED_PREFIX in line
+        ok = true_reason and line in sec6.splitlines()
+        return {"pass": ok, "state": state, "no_licensed_data": bool(true_reason),
+                "reason": "" if ok else f"no-price line {line!r} is not the no-licensed-data reason or not in Section 6"}
+    line = lines[0] if lines else ""
+    require = str((os.environ if env is None else env).get("CREDIT_REVIEW_REQUIRE_GRADE") or "") == "1"
+    if state == "not available" and not require:
+        return {"pass": True, "state": state, "reason": ""}
+    return {"pass": False, "state": state or "unknown",
+            "reason": f"no model grade ({state}): {line}"}
+
+
+def read_opencode_spend(xdg_data_home) -> float:
+    """S2 (report only, no cap): sum per-message cost from opencode.db under XDG_DATA_HOME."""
+    if not xdg_data_home:
+        return 0.0
+    base = Path(xdg_data_home)
+    candidates = [base / "opencode" / "opencode.db", base / "opencode.db"]
+    db_path = next((p for p in candidates if p.is_file()), None)
+    if db_path is None:
+        return 0.0
+    total = 0.0
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cur = conn.cursor()
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        for tbl in ("message", "messages"):
+            if tbl not in tables:
+                continue
+            cols = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            if "cost" in cols:
+                row = cur.execute(f"SELECT COALESCE(SUM(cost), 0.0) FROM {tbl}").fetchone()
+                total += float(row[0] or 0.0)
+            elif "data" in cols:
+                for (raw,) in cur.execute(f"SELECT data FROM {tbl}").fetchall():
+                    if not raw:
+                        continue
+                    try:
+                        obj = json.loads(raw) if isinstance(raw, str) else {}
+                        if isinstance(obj, dict) and obj.get("cost") is not None:
+                            total += float(obj["cost"])
+                    except (ValueError, TypeError):
+                        continue
+    finally:
+        conn.close()
+    return round(total, 6)
+
+
+def _spawn_with_watchdog(argv, cwd, env, timeout=RUN_TIMEOUT, stall_timeout=STALL_TIMEOUT):
+    """S1: spawn process with no-output watchdog; kills after stall_timeout s of silence."""
+    proc = subprocess.Popen(
+        argv, cwd=cwd, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    out_chunks, err_chunks = [], []
+    start = time.monotonic()
+    last_output = start
+    stalled = False
+    fds = [proc.stdout, proc.stderr]
+    try:
+        while fds:
+            now_t = time.monotonic()
+            rem_total = max(0.0, timeout - (now_t - start))
+            rem_stall = max(0.0, stall_timeout - (now_t - last_output))
+            wait = min(rem_total, rem_stall, 1.0)
+            if rem_total <= 0:
+                proc.kill()
+                break
+            if rem_stall <= 0:
+                stalled = True
+                proc.kill()
+                break
+            ready, _, _ = select.select(fds, [], [], wait)
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+            for stream in list(ready):
+                chunk = os.read(stream.fileno(), 4096)
+                if not chunk:
+                    fds.remove(stream)
+                    continue
+                last_output = time.monotonic()
+                if stream is proc.stdout:
+                    out_chunks.append(chunk)
+                else:
+                    err_chunks.append(chunk)
+        proc.wait(timeout=5)
+    finally:
+        for s in (proc.stdout, proc.stderr):
+            if s:
+                s.close()
+    return {
+        "exit": proc.returncode if not stalled else -1,
+        "stdout": b"".join(out_chunks).decode("utf-8", errors="replace"),
+        "stderr": b"".join(err_chunks).decode("utf-8", errors="replace"),
+        "stalled": stalled,
+    }
+
+
 def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
               env=None, now=None, timeout=RUN_TIMEOUT):
     """Stage 4: all in-scope checks, each reported independently."""
@@ -932,6 +1188,8 @@ def check_run(project, ticker, exit_code, *, spawn, cross_model=DEFAULT_CROSS,
         "identities": identity_statuses(project, env=env, now=now),
         "downside": downside_check(project, env=env, now=now),
         "cross_read": cross_read(project, ticker, cross_model, spawn, env=env, timeout=timeout),
+        "pricing": pricing_check(project, ticker, env=env),
+        "model_grade": model_grade_check(project, ticker, env=env),
     }
     return {"pass": all(item["pass"] for item in checks.values()), "checks": checks}
 
@@ -942,7 +1200,7 @@ def _failure_class(checks, *, has_rows: bool = True, has_failed_md: bool = False
         return f"fetch_exit_{fetch_exit}"
     if not has_rows and not has_failed_md:
         return "no_rows"
-    for name in ("finish_exit", "outputs", "audit", "identities", "downside", "cross_read"):
+    for name in ("finish_exit", "outputs", "audit", "identities", "downside", "cross_read", "pricing", "model_grade"):
         if not checks[name]["pass"]:
             return name
     return "unknown"
@@ -978,8 +1236,9 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
             fetch_exit = read_fetch_exit(run, log)
             has_failed_md = (run / "FAILED.md").is_file()
             attempt_logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{log}")
+            stalled = bool(isinstance(output, dict) and output.get("stalled")) and not has_failed_md and not (run / "checked.json").is_file()
             transient = is_transient_provider_error(log) and not has_failed_md
-            if transient and attempt + 1 < attempts_limit:
+            if (transient or stalled) and attempt + 1 < attempts_limit:
                 delay = backoff[min(attempt, len(backoff) - 1)] if backoff else 0
                 if delay:
                     sleep(delay)
@@ -990,7 +1249,16 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
                 combined_output["stdout"] = "".join(attempt_logs)
                 combined_output["stderr"] = ""
 
-            if transient:
+            spend_usd = read_opencode_spend(child_env.get("XDG_DATA_HOME"))
+            if stalled:
+                result = {
+                    "input": case["input"], "kind": case.get("kind") or "in_scope",
+                    "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
+                    "attempts": attempt + 1, "stalls": attempt + 1, "spend_usd": spend_usd,
+                    "checks": {"provider_stall": {"pass": False}},
+                    "pass": False, "failure_class": "provider_stall",
+                }
+            elif transient:
                 result = {
                     "input": case["input"], "kind": case.get("kind") or "in_scope",
                     "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
@@ -1021,7 +1289,7 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
                 result = {
                     "input": case["input"], "kind": "in_scope", "exit": code,
                     "agent_exit": code, "fetch_exit": fetch_exit,
-                    "attempts": attempt + 1,
+                    "attempts": attempt + 1, "stalls": 0, "spend_usd": spend_usd,
                     "checks": checks, "pass": checked["pass"],
                     "failure_class": fc,
                 }
@@ -1046,7 +1314,7 @@ def warmup_agent(model, spawn, *, env=None, timeout=60):
         tmp.cleanup()
 
 
-def summary_text(results, n, *, junk_n=None, pre_rev_n=None):
+def summary_text(results, n, *, junk_n=None, pre_rev_n=None, model=None, cross_model=None):
     in_scope_rows = [item for item in results if item["kind"] == "in_scope"]
     junk = [item for item in results if item["kind"] == "junk"]
     pre_rev = [item for item in results if item["kind"] == "pre_revenue"]
@@ -1067,6 +1335,24 @@ def summary_text(results, n, *, junk_n=None, pre_rev_n=None):
         lines.extend(f"- {name}: {len(group)}" for name, group in sorted(groups.items()))
     else:
         lines.append("- none")
+    if model or cross_model:
+        lines.append("")
+        lines.append(f"models: agent={model or 'unspecified'}; cross_read={cross_model or model or 'unspecified'}")
+    comp_total = 0
+    uncomp_total = 0
+    for item in in_scope_rows:
+        cr = (item.get("checks") or {}).get("cross_read") or {}
+        comp_total += len(cr.get("kept") or [])
+        uncomp_total += len(cr.get("uncompared_kept") or [])
+    if in_scope_rows:
+        lines.append(f"covenants: compared={comp_total}; uncompared={uncomp_total}")
+        p_ok = sum(1 for r in in_scope_rows if ((r.get("checks") or {}).get("pricing") or {}).get("pass"))
+        m_ok = sum(1 for r in in_scope_rows if ((r.get("checks") or {}).get("model_grade") or {}).get("pass"))
+        lines.append(f"pricing pass {p_ok}/{len(in_scope_rows)}; model_grade pass {m_ok}/{len(in_scope_rows)}")
+    total_attempts = sum(int(r.get("attempts") or 1) for r in results)
+    total_stalls = sum(int(r.get("stalls") or 0) for r in results)
+    total_spend = sum(float(r.get("spend_usd") or 0.0) for r in results)
+    lines.append(f"attempts: {total_attempts}; stalls: {total_stalls}; spend_usd: {total_spend:.4f}")
     return "\n".join(lines) + "\n"
 
 
@@ -1080,12 +1366,13 @@ def _jsonable(value):
     return value
 
 
-def write_outputs(out, results, n, *, junk_n=None, pre_rev_n=None):
+def write_outputs(out, results, n, *, junk_n=None, pre_rev_n=None, model=None, cross_model=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     common.write_json(out / "results.json", _jsonable(results))
     (out / "summary.md").write_text(
-        summary_text(results, n, junk_n=junk_n, pre_rev_n=pre_rev_n),
+        summary_text(results, n, junk_n=junk_n, pre_rev_n=pre_rev_n,
+                     model=model, cross_model=cross_model),
         encoding="utf-8", newline="\n",
     )
 
@@ -1108,11 +1395,16 @@ def merge_shards(shard_dirs, out, n=None):
     merged = []
     seen = set()
     draw_hashes = set()
+    drawn_tickers = None
     for shard_dir in shard_dirs:
         sdir = Path(shard_dir)
         draw_p = sdir / "draw.json"
         if draw_p.is_file():
-            draw_hashes.add(hashlib.sha256(draw_p.read_bytes()).hexdigest())
+            raw_d = draw_p.read_bytes()
+            draw_hashes.add(hashlib.sha256(raw_d).hexdigest())
+            d_obj = json.loads(raw_d.decode("utf-8"))
+            if isinstance(d_obj, dict) and isinstance(d_obj.get("firms"), list):
+                drawn_tickers = [f["ticker"] for f in d_obj["firms"]]
         path = sdir / "results.json"
         rows = json.loads(path.read_text(encoding="utf-8"))
         for row in rows:
@@ -1120,11 +1412,16 @@ def merge_shards(shard_dirs, out, n=None):
                 draw_hashes.add(str(row["draw_sha256"]))
             key = (row.get("kind"), row.get("input"))
             if key in seen:
-                continue
+                raise ValueError(f"duplicate input across shards: {key}")
             seen.add(key)
             merged.append(row)
     if len(draw_hashes) > 1:
         raise ValueError(f"shards have different draws: {sorted(draw_hashes)}")
+    if drawn_tickers is not None:
+        got_in_scope = {r.get("input") for r in merged if r.get("kind") == "in_scope"}
+        missing_drawn = [t for t in drawn_tickers if t not in got_in_scope]
+        if missing_drawn:
+            raise ValueError(f"missing drawn inputs in shard merge: {missing_drawn}")
     expected_n = n if n is not None else sum(1 for r in merged if r.get("kind") == "in_scope")
     expected_junk = sum(1 for r in merged if r.get("kind") == "junk") or 5
     expected_pre = sum(1 for r in merged if r.get("kind") == "pre_revenue")

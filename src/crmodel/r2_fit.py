@@ -472,16 +472,21 @@ def _write_artifacts(out, train, medians, y_train, agency, slice_marker=None):
     for name in _MODELS:
         model = _fit(name, train, medians)
         path = models_dir / f"{agency}_{name}_{_INPUT_SET}.joblib"
+        from . import infer as _infer
+        versions = _infer.runtime_versions()
         payload = {
             "model": model,
             "features": list(_FEATURES),
             "train_medians": medians,
             "train_y": [int(value) for value in y_train],
+            "versions": versions,
         }
         if slice_marker:
             payload["slice"] = slice_marker
         joblib.dump(payload, path)
         paths.append(path)
+    from . import infer as _infer
+    _write_json(out / "model_versions.json", _infer.runtime_versions())
     _write_json(out / "train_medians.json", medians)
     _write_json(out / "ranges.json", _ranges(train, medians))
     return paths
@@ -519,8 +524,9 @@ def _exportable(scores):
     return trimmed
 
 
-def _score_rows(agency, train, test, medians, fitted, base):
+def _score_rows(agency, train, test, medians, fitted, base, calibration=None):
     all_scores = {}
+    calibration = calibration or {}
     y_train = [row["notch"] for row in train]
     y_test = [row["notch"] for row in test]
     train_window = _window(train)
@@ -531,6 +537,9 @@ def _score_rows(agency, train, test, medians, fitted, base):
         counts[str(value)] = counts.get(str(value), 0) + 1
     for name in _MODELS:
         proba = _predict(fitted[name], test, medians)
+        if name in calibration:
+            # Temperature fitted on the validation year only (_validation_select); never on test.
+            proba = models.TemperatureCalibrator(calibration[name]).transform(proba)
         scores = metrics.scores(proba, y_test, y_train)
         value = {
             "scores": base if name == "baseline" else _exportable(scores),
@@ -586,6 +595,26 @@ def _split_markdown(agency, split_year, coverage, candidates, footer=""):
     return "\n".join(lines) + "\n"
 
 
+def _copy_fy_means(panel_path, out):
+    """Copy the panel's fy_means.json (raw beta/se divisors per fiscal year) into the model dir for run-time grades."""
+    source = Path(panel_path).with_name("fy_means.json")
+    if source.is_file():
+        shutil.copyfile(source, Path(out) / "fy_means.json")
+
+
+def _bar_markdown(result):
+    """Per-criterion lines of the fixed bar (src/crmodel/bar.json), with its sha256."""
+    names = {"beat_comparators": "beats naive baseline and ordered probit",
+             "rank_ordering": "rank ordering (IG vs non-IG; weakest vs rest)",
+             "notch_accuracy": "exact and within-one-notch accuracy",
+             "calibration": "calibration no worse than naive"}
+    lines = [f"\nFixed bar (bar.json sha256 {result['bar_sha256']}), chosen {result['chosen']}: "
+             + ("PASS" if result["passed"] else "MISS") + "\n"]
+    for key, label in names.items():
+        lines.append(f"- {label}: {'pass' if result['criteria'][key]['pass'] else 'miss'}\n")
+    return "".join(lines)
+
+
 def _write_results_md(out, split_md, table_md):
     body = Path(table_md).read_text(encoding="utf-8")
     (out / "RESULTS-A.md").write_text(
@@ -604,9 +633,13 @@ def _validation_select(agency, train_rows, val_rows):
     y_val = [row["notch"] for row in val_rows]
     base = metrics.baseline(y_train, y_val)
     val_scores = {}
+    calibration = {}
     for name in _CANDIDATES:
         model = _fit(name, train_rows, medians)
-        val_scores[name] = metrics.scores(_predict(model, val_rows, medians), y_val, y_train)
+        val_proba = _predict(model, val_rows, medians)
+        val_scores[name] = metrics.scores(val_proba, y_val, y_train)
+        # Probability calibration: one temperature per candidate, fitted on validation only.
+        calibration[name] = models.TemperatureCalibrator.fit(val_proba, y_val).temperature
     gate_val = {}
     passing = []
     for name in _CANDIDATES:
@@ -623,6 +656,8 @@ def _validation_select(agency, train_rows, val_rows):
         "scores": {name: {key: val_scores[name].get(key) for key in gate.SCORE_KEYS}
                    for name in _CANDIDATES},
         "gate": gate_val,
+        "calibration": calibration,
+        "calibration_rule": "temperature per candidate fitted on the validation year (train-only fit); applied to test probabilities",
         "train_n": len(train_rows),
         "val_n": len(val_rows),
         "train_window": _window(train_rows),
@@ -683,6 +718,7 @@ def _run_full(args, out, agency, rows, timing):
     for name, path in zip(_MODELS, artifact_paths):
         fitted[name] = joblib.load(path)["model"]
     _write_shared(out, rows)
+    _copy_fy_means(Path(args.panel), out)
     split_payload = {
         "agency": agency,
         "split_year": year,
@@ -728,8 +764,12 @@ def _run_full(args, out, agency, rows, timing):
     base = metrics.baseline(
         [row["notch"] for row in train], [row["notch"] for row in test])
     all_scores, base = _score_rows(
-        agency, train, test, medians, fitted, base)
+        agency, train, test, medians, fitted, base,
+        calibration=selection.get("calibration"))
     _, gate_details = _select(agency, all_scores, base)
+    key = lambda name: all_scores[(agency, name, _INPUT_SET)]["scores"]
+    bar_result = gate.evaluate_bar(
+        agency, key(selected), base, key("ordered_probit"), chosen_name=selected)
     _stage(timing, "test", len(test), start)
 
     start = time.monotonic()
@@ -743,9 +783,11 @@ def _run_full(args, out, agency, rows, timing):
             f"\nTest verdict ({selected}, chosen on validation): "
             + ("beats the naive baseline on all 5 pass-bar metrics."
                if verdict["passed"] else verdict["detail"]) + "\n")
+        footer += _bar_markdown(bar_result)
         Path(table_md).write_text(
             Path(table_md).read_text(encoding="utf-8") + footer, encoding="utf-8")
         _write_results_md(out, split_md, table_md)
+    _write_json(out / "bar_result.json", bar_result)
     test_scores = {
         name: {
             "scores": all_scores[(agency, name, _INPUT_SET)]["scores"],
@@ -766,6 +808,7 @@ def _run_full(args, out, agency, rows, timing):
         "selected": {"model": selected, "set": _INPUT_SET},
         "gate": gate_details,
         "test_pass": bool(gate_details[selected]["passed"]),
+        "bar": bar_result,
         "n": len(test),
     })
     _stage(timing, "write", len(all_scores), start)

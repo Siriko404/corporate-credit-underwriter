@@ -128,6 +128,7 @@ def _facts_by_year(facts: dict) -> dict:
         by_year.setdefault(year, {})[line] = {
             "value": row.get("value"),
             "unit": row.get("unit") or "USD",
+            "tag": row.get("tag"),
         }
     return by_year
 

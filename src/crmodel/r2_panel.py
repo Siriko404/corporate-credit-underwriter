@@ -798,9 +798,10 @@ def _run(args):
         )
         timing["link_diagnostic"] = msg
         print("note: " + msg, file=sys.stderr)
+    fy_means = {}
     built = build_panel.build(
         filing_rows, snapshots_by_cik, events, resolved_links, prices=prices,
-        drops=drops)
+        drops=drops, means_out=fy_means)
     panel = []
     for row in built:
         row["interest_proxy"] = proxy_by_filing.get(
@@ -834,6 +835,9 @@ def _run(args):
 
     start = time.monotonic()
     _write_panel(out / "panel.csv", panel)
+    # Raw fiscal-year means of beta and se (the divisors of build_panel._standardize); run-time grades use the same.
+    (out / "fy_means.json").write_text(
+        json.dumps(dict(sorted(fy_means.items())), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     timing["write"] = _stage(start, len(panel))
     _write_timing(out / "timing.json", timing)
     return 0

@@ -31,7 +31,9 @@
       "InterestExpense",
       "InterestExpenseDebt",
       "InterestExpenseDebtExcludingAmortization",
-      "InterestIncomeExpenseNet"
+      "InterestIncomeExpenseNet",
+      "InterestAndDebtExpense",
+      "InterestPaidNet"
     ],
     "negate_if_negative_tags": [
       "InterestIncomeExpenseNet"
@@ -50,6 +52,13 @@
     "kind": "flow",
     "tags": [
       "IncomeTaxExpenseBenefit"
+    ]
+  },
+  {
+    "line": "equity_method_income",
+    "kind": "flow",
+    "tags": [
+      "IncomeLossFromEquityMethodInvestments"
     ]
   },
   {
@@ -156,7 +165,8 @@
       "TemporaryEquityCarryingAmountAttributableToParent",
       "RedeemableNoncontrollingInterestEquityCarryingAmount",
       "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
-      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount"
+      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount",
+      "TemporaryEquityValueExcludingAdditionalPaidInCapital"
     ]
   },
   {

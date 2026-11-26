@@ -1,0 +1,27 @@
+{
+  "version": "2.0",
+  "note": "Fixed before any test year is read. Every criterion is relative: no numeric threshold was found in an opened source (BCBS WP14 revised: no general minimum AUC can be defined; Hosmer & Lemeshow 2000 not opened).",
+  "criteria": {
+    "beat_comparators": {
+      "mode": "relative",
+      "rule": "chosen beats the naive baseline (cat_w1 higher AND log_loss7 lower) and, unless the chosen model is the ordered probit, beats the ordered probit (cat_w1 higher OR log_loss7 lower)",
+      "metrics": ["cat_w1", "log_loss7"]
+    },
+    "rank_ordering": {
+      "mode": "relative",
+      "rule": "auc_ig_hy (investment grade notches 1-10 vs notches 11-21) and auc_weakest (notches 17-21 vs 1-16) each higher than the naive baseline (0.5) and not lower than the ordered probit; auc_weakest is skipped only when the test years hold no notch 17-21 row",
+      "ig_hy_cut_notch": 10,
+      "weakest_start_notch": 17
+    },
+    "notch_accuracy": {
+      "mode": "relative",
+      "rule": "F0 and F_w1 each higher than the naive baseline; F_w1 not lower than the ordered probit",
+      "exact_notch_metric": "F0",
+      "within_one_notch_metric": "F_w1"
+    },
+    "calibration": {
+      "mode": "relative",
+      "rule": "log_loss7, brier7 and ece10 each no higher than the naive baseline's"
+    }
+  }
+}

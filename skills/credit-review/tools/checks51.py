@@ -136,7 +136,14 @@ def identities(facts: dict) -> list[dict]:
         if pretax is None or tax is None or net_income is None:
             continue
         income_disc = disc_ops if disc_ops is not None else _value(data.get("discontinued_operations"))
-        income_residual = pretax - tax + _or_zero(income_disc) - net_income
+        pretax_fact = data.get("pretax_income")
+        pretax_tag = pretax_fact.get("tag") if isinstance(pretax_fact, dict) else None
+        eq_inc = (
+            _value(data.get("equity_method_income"))
+            if pretax_tag == "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+            else None
+        )
+        income_residual = pretax - tax + _or_zero(eq_inc) + _or_zero(income_disc) - net_income
         if abs(income_residual) <= tol:
             status, text = "pass", "income ties"
         elif income_disc is not None:
@@ -191,7 +198,11 @@ def debt_tie(facts: dict, kept: list[dict]) -> list[dict]:
         out.append({"check": "carrying", "status": "not computed",
                     "text": "not computed (no balance-sheet debt)"})
     else:
-        carrying = total_debt - _or_zero(issuance_costs) - _or_zero(discount)
+        principal_for_carry = _row_value(debt_row, "principal_total") if debt_row is not None else _value(year_row.get("principal_total"))
+        if principal_for_carry is not None and principal_for_carry != total_debt:
+            carrying = total_debt
+        else:
+            carrying = total_debt - _or_zero(issuance_costs) - _or_zero(discount)
         variance = carrying - bs_debt
         out.append({"check": "carrying", "status": _tie_status(variance, tol, disclosed),
                     "variance": variance, "tol": tol})

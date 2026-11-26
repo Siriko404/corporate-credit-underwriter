@@ -9,6 +9,7 @@ from pathlib import Path
 _MAP_PATH = Path(__file__).with_name("xbrl_map.json")
 
 LICENSED = {"permno", "gvkey", "cusip", "prc", "ret", "shrout"}
+MAX_PRICE_GAP_DAYS = 14
 
 _FEWER_YEARS = "fewer than 3 years"
 _TERMS = "|".join(sorted(LICENSED))
@@ -52,6 +53,16 @@ def _market(set1_out, row, prices):
     fy_end = str(row.get("fy_end"))[:10] if row.get("fy_end") else ""
     eligible = [item for item in order if not fy_end or str(item[0])[:10] <= fy_end]
     end = eligible[-1] if eligible else order[-1]
+    if fy_end and prices.get("enforce_gap"):
+        from datetime import date as _date
+        if not eligible:
+            return
+        try:
+            gap = (_date.fromisoformat(fy_end) - _date.fromisoformat(str(end[0])[:10])).days
+        except ValueError:
+            return
+        if gap < 0 or gap > MAX_PRICE_GAP_DAYS:
+            return
     window = [item for item in order if str(item[0])[:10] <= str(end[0])[:10]][-252:]
 
     price, shares = end[2], end[3]
@@ -89,7 +100,8 @@ def set1(row_hist, prices):
     """Compute the seven BLM inputs; market inputs stay None without price data."""
     history = list(row_hist or [])
     covers, margins, ltds, tds = [], [], [], []
-    for row in history:
+    for raw_row in history:
+        row = normalize_accounting(raw_row)
         interest = row.get("interest_expense")
         operating = row.get("operating_income")
         if interest and operating is not None:
@@ -127,13 +139,33 @@ def set1(row_hist, prices):
     return out
 
 
+def normalize_accounting(values: dict) -> dict:
+    """Shared train/serve accounting derivations (G1): no guessed inputs."""
+    out = dict(values)
+    # Derive operating_income = pretax_income + interest_expense when OperatingIncomeLoss is absent
+    if (
+        out.get("operating_income") is None
+        and out.get("pretax_income") is not None
+        and out.get("interest_expense") is not None
+    ):
+        out["operating_income"] = float(out["pretax_income"]) + float(out["interest_expense"])
+    # Map debt_noncurrent -> long_term_debt; if only current/short-term debt reported, long_term_debt = 0.0
+    if out.get("long_term_debt") is None:
+        if out.get("debt_noncurrent") is not None:
+            out["long_term_debt"] = out["debt_noncurrent"]
+        elif out.get("debt_current") is not None or out.get("short_term_borrowings") is not None:
+            out["long_term_debt"] = 0.0
+    return out
+
+
 def _total_debt(values):
-    """Long-term debt plus current debt; unreported short-term debt counts as zero."""
-    long_term = values.get("long_term_debt")
+    """Long-term debt plus current debt; uses shared total_debt_parts so current-only filers compute td_ta."""
+    norm = normalize_accounting(values)
+    long_term = norm.get("long_term_debt")
     if long_term is None:
-        return None
-    return (long_term + (values.get("debt_current") or 0)
-            + (values.get("short_term_borrowings") or 0))
+        return total_debt_parts(norm)
+    return (long_term + (norm.get("debt_current") or 0)
+            + (norm.get("short_term_borrowings") or 0))
 
 
 def _sum_terms(values, names, signs=None):

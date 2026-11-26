@@ -188,12 +188,14 @@ def build_fit_argv(
     dev: bool = False,
     lock_dir: Path | str | None = None,
     label_end: str | None = None,
+    input_set: str = "set1",
 ) -> list[str]:
     """Build r2_fit.main argv matching r2_fit.build_parser()."""
     argv = [
         "--panel", str(panel_path),
         "--agency", str(agency),
         "--out", str(out_dir),
+        "--input-set", str(input_set),
     ]
     if label_end:
         argv.extend(["--label-end", str(label_end)])
@@ -342,6 +344,8 @@ def run_agency(
     features_by_cik_fy: dict | None = None,
     msi_parquet: Path | str | None = None,
     market_check_fn=None,
+    input_set: str = "set1",
+    bar_path: Path | str | None = None,
 ) -> dict:
     agency_key = agency.strip().lower()
     if agency_key not in AGENCY_CANON:
@@ -488,12 +492,13 @@ def run_agency(
             dev=dev,
             lock_dir=None if dev else lock_dir,
             label_end=label_end,
+            input_set=input_set,
         )
         f_rc = r2_fit.main(f_argv)
-        # r2_fit's default input set is accounting only: market notes do not apply to this fit.
-        extra_notes = [n for n in extra_notes
-                       if n not in (MARKET_UNAVAILABLE_NOTE, MARKET_NOT_CHECKED_NOTE)]
-        extra_notes.append(ACCT_INPUTS_NOTE)
+        if input_set == "acct":
+            extra_notes = [n for n in extra_notes
+                           if n not in (MARKET_UNAVAILABLE_NOTE, MARKET_NOT_CHECKED_NOTE)]
+            extra_notes.append(ACCT_INPUTS_NOTE)
         if f_rc == 2:
             raise TestLockError(f"r2_fit refused run for {agency_label} (exit 2)")
         if f_rc == 3:
@@ -660,6 +665,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--results-md", type=Path, default=Path("docs/RESULTS-A.md"))
     parser.add_argument("--min-labels", type=int, default=DEFAULT_MIN_LABELS)
+    parser.add_argument("--input-set", choices=("set1", "acct", "set2"), default="set1")
+    parser.add_argument("--bar", type=Path, default=None)
     return parser
 
 
@@ -686,6 +693,8 @@ def main(argv=None) -> int:
             moodys_csv_path=args.moodys_csv,
             moodys_map=args.moodys_map,
             msi_parquet=args.msi_parquet,
+            input_set=args.input_set,
+            bar_path=args.bar,
         )
         return 0
     except (TestLockError, ValueError) as exc:

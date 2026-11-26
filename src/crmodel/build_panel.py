@@ -111,7 +111,8 @@ def _history(cik, filing, snapshots, current_values):
     return result[-3:]
 
 
-def _standardize(rows):
+def _standardize(rows, means_out=None):
+    """Divide beta and se by their fiscal-year cross-sectional mean; record the raw means in means_out."""
     grouped = collections.defaultdict(list)
     for row in rows:
         grouped[row["fy"]].append(row)
@@ -121,6 +122,8 @@ def _standardize(rows):
             if not values:
                 continue
             mean = sum(values) / len(values)
+            if means_out is not None:
+                means_out.setdefault(str(group[0]["fy"]), {})[key] = mean
             if mean:
                 for row in group:
                     if row["set1"].get(key) is not None:
@@ -128,7 +131,7 @@ def _standardize(rows):
 
 
 def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None,
-          drops=None):
+          drops=None, means_out=None):
     """Build one first-filed row per filing with its rating state and model inputs."""
     ratings = ratings or []
     links = links or {}
@@ -181,5 +184,5 @@ def build(filings, facts_by_cik, ratings, links, prices=None, cpi=None,
             continue
         rows.append(row)
 
-    _standardize(rows)
+    _standardize(rows, means_out)
     return rows

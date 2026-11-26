@@ -85,3 +85,106 @@ def stability(per_year, base, refits):
         "warning": warning,
         "refit_drift": _refit_drift(refits),
     }
+
+
+import hashlib
+import json
+from pathlib import Path
+
+BAR_PATH = Path(__file__).with_name("bar.json")
+
+
+def load_bar(bar_path=None):
+    """Load the fixed bar JSON and return (bar_dict, sha256_hex)."""
+    path = Path(bar_path) if bar_path is not None else BAR_PATH
+    raw = path.read_bytes()
+    return json.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
+
+
+def _num(scores, key):
+    """A score as float; None when absent or not finite (the bar fails closed on None)."""
+    if not isinstance(scores, dict):
+        return None
+    value = scores.get(key)
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    value = float(value)
+    return value if value == value else None
+
+
+def _gt(a, b):
+    return a is not None and b is not None and a > b
+
+
+def _ge(a, b):
+    return a is not None and b is not None and a >= b
+
+
+def _le(a, b):
+    return a is not None and b is not None and a <= b
+
+
+OPROBIT_NAMES = ("ordered_probit", "oprobit")
+
+
+def evaluate_bar(agency, chosen_scores, baseline_scores, oprobit_scores=None,
+                 *, chosen_name="chosen", bar_path=None):
+    """Evaluate the four fixed relative criteria on test scores (bar.json v2).
+
+    Fails closed: a missing or non-finite score fails its criterion. The ordered probit
+    comparison is skipped only when the chosen model is the ordered probit itself.
+    """
+    bar, bar_sha = load_bar(bar_path)
+    if str(bar.get("version")) != "2.0":
+        raise ValueError(f"bar version {bar.get('version')!r} is not the fixed v2.0 bar")
+    c, b = chosen_scores, baseline_scores
+    is_op = chosen_name in OPROBIT_NAMES
+    op = None if is_op else oprobit_scores
+
+    # 1. Beat comparators: naive (cat_w1 higher AND log_loss7 lower), ordered probit (either).
+    beats_naive = _gt(_num(c, "cat_w1"), _num(b, "cat_w1")) and _gt(_num(b, "log_loss7"), _num(c, "log_loss7"))
+    beats_oprobit = True if is_op else (
+        _gt(_num(c, "cat_w1"), _num(op, "cat_w1")) or _gt(_num(op, "log_loss7"), _num(c, "log_loss7")))
+    c1_ok = bool(beats_naive and beats_oprobit)
+
+    # 2. Rank ordering: each AUC higher than naive and not lower than the ordered probit.
+    def _auc_ok(key, optional):
+        mine = _num(c, key)
+        if mine is None and optional:
+            return True, "skipped (no row of that class in the test years)"
+        ok = _gt(mine, _num(b, key)) and (is_op or _ge(mine, _num(op, key)))
+        return bool(ok), ""
+    ig_ok, _ = _auc_ok("auc_ig_hy", optional=False)
+    wk_ok, wk_note = _auc_ok("auc_weakest", optional=True)
+    c2_ok = ig_ok and wk_ok
+
+    # 3. Exact and within-one-notch accuracy: higher than naive; F_w1 not lower than the ordered probit.
+    f0_ok = _gt(_num(c, "F0"), _num(b, "F0"))
+    fw1_ok = _gt(_num(c, "F_w1"), _num(b, "F_w1")) and (is_op or _ge(_num(c, "F_w1"), _num(op, "F_w1")))
+    c3_ok = bool(f0_ok and fw1_ok)
+
+    # 4. Calibration no worse than naive: log_loss7, brier7, ece10.
+    cal = {key: _le(_num(c, key), _num(b, key)) for key in ("log_loss7", "brier7", "ece10")}
+    c4_ok = all(cal.values())
+
+    passed = c1_ok and c2_ok and c3_ok and c4_ok
+    pick = lambda d, keys: {k: _num(d, k) for k in keys}
+    keys = ("cat_w1", "log_loss7", "auc_ig_hy", "auc_weakest", "F0", "F_w1", "brier7", "ece10")
+    criteria = {
+        "beat_comparators": {"pass": c1_ok, "beats_naive": bool(beats_naive), "beats_oprobit": bool(beats_oprobit)},
+        "rank_ordering": {"pass": c2_ok, "ig_hy": ig_ok, "weakest": wk_ok, "weakest_note": wk_note},
+        "notch_accuracy": {"pass": c3_ok, "F0": bool(f0_ok), "F_w1": bool(fw1_ok)},
+        "calibration": {"pass": c4_ok, **cal},
+    }
+    failed = [k for k, v in criteria.items() if not v["pass"]]
+    reason = "" if passed else f"{agency}: missed bar criteria ({', '.join(failed)})"
+    return {
+        "agency": agency,
+        "passed": passed,
+        "bar_sha256": bar_sha,
+        "chosen": chosen_name,
+        "criteria": criteria,
+        "scores": {"chosen": pick(c, keys), "naive": pick(b, keys),
+                   "ordered_probit": pick(oprobit_scores, keys)},
+        "reason": reason,
+    }

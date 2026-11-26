@@ -26,7 +26,13 @@ def _shift_year(day: str, years: int) -> str:
     return value.isoformat()
 
 
+_ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A", "20-F", "20-F/A"})
+
+
 def _qualifies(fact: dict, kind: str, end: str, accn: str | None = None) -> bool:
+    form = fact.get("form")
+    if form is not None and str(form).strip().upper() not in _ANNUAL_FORMS:
+        return False
     fact_end = fact.get("end")
     if fact_end is None:
         return False
@@ -120,8 +126,19 @@ def _bridge_total_liabilities(rows: list[dict], no_fact: list[list],
         if equity is None or equity.get("unit") != total.get("unit"):
             continue
         value = total["value"] - equity["value"]
+        mezz = by_key.get(("mezzanine_equity", end))
+        if mezz is not None and mezz.get("unit") == total.get("unit"):
+            value -= mezz["value"]
         nci = by_key.get(("noncontrolling_interest", end))
-        if nci is not None and nci.get("unit") == total.get("unit"):
+        equity_includes_nci = (
+            equity.get("tag") == "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"
+        )
+        if (
+            nci is not None
+            and nci.get("period_start") is None
+            and not equity_includes_nci
+            and nci.get("unit") == total.get("unit")
+        ):
             value -= nci["value"]
         bridged.append({
             "id": "X_total_liabilities_{0}".format(end[:4]),

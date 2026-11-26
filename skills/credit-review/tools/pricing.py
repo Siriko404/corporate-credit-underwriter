@@ -11,9 +11,14 @@ from scale import category as notch_category, is_default, notch
 
 _DATA = Path(__file__).parents[1] / "data"
 _UNITS = {
+    "dollar": Decimal(1),
     "dollars": Decimal(1),
+    "thousand": Decimal(1000),
     "thousands": Decimal(1000),
+    "million": Decimal(1000000),
     "millions": Decimal(1000000),
+    "billion": Decimal(1000000000),
+    "billions": Decimal(1000000000),
 }
 _RATE = Decimal("0.0000001")
 _USD = Decimal(1)
@@ -121,16 +126,46 @@ def _largest_facility(kept: list[dict]) -> dict | None:
     ))[0]
 
 
+_RANGE_OR_GRID_RE = re.compile(
+    r"\b(?:ranging\s+from|varying\s+from|between\s+\d|depending\s+on|based\s+upon|varies|pricing\s+grid|grid|higher\s+of|greater\s+of|highest\s+of|respectively)\b"
+    r"|\d+(?:\.\d+)?\s*(?:%|percent|bps|basis\s+points)?\s*(?:to|-)\s*\d+(?:\.\d+)?\s*(?:%|percent|bps|basis\s+points)",
+    re.I,
+)
+_BENCHMARK_RE = re.compile(
+    r"\b(?:sofr|secured\s+overnight\s+financing\s+rate|libor|prime|base\s+rate|euribor|sonia)\b",
+    re.I,
+)
+_SPREAD_RE = re.compile(
+    rf"(?:\+|\bplus\b)\s*(?:(?:an?|the|applicable|fixed|interest\s+rate|credit)\s+)*"
+    rf"(?:(?:margin|spread)\s+(?:of\s+)?)?"
+    rf"({_NUMBER})\s*(%|(?:percent|bps|basis\s+points)\b)",
+    re.I,
+)
+_FIXED_SINGLE_RE = re.compile(
+    rf"^\s*({_NUMBER})\s*(%|percent)(?:\s*(?:per\s+annum|p\.a\.|fixed(?:\s+rate)?))?\.?\s*$",
+    re.I,
+)
+
+
 def _current_rate(text, funding_cost: Decimal) -> tuple[Decimal | None, str | None]:
     raw = str(text or "").strip()
+    if not raw or _RANGE_OR_GRID_RE.search(raw):
+        return None, None
     match = _FLOATING_RATE.match(raw)
     if match:
         spread = _decimal(match.group(1))
         spread /= Decimal(10000) if match.group(2).lower() == "bps" else Decimal(100)
         return _rate(funding_cost + spread), _FLOATING_LABEL
-    match = _FIXED_RATE.match(raw)
+    match = _FIXED_RATE.match(raw) or _FIXED_SINGLE_RE.match(raw)
     if match:
         return _rate(_decimal(match.group(1)) / Decimal(100)), None
+    if _BENCHMARK_RE.search(raw):
+        spreads = _SPREAD_RE.findall(raw)
+        if len(spreads) == 1:
+            num, unit = spreads[0]
+            spread = _decimal(num)
+            spread /= Decimal(10000) if unit.lower().startswith("b") else Decimal(100)
+            return _rate(funding_cost + spread), _FLOATING_LABEL
     return None, None
 
 
@@ -259,9 +294,9 @@ def price(
         if isinstance(row, dict) and row.get("kind") == "rating"
     ) or is_default(str(args.get("grade") or ""))
 
-    selected = _model_grade(model_grades)
+    selected = _issuer_grade(kept, info, _name_key(filer_name))
     if selected is None:
-        selected = _issuer_grade(kept, info, _name_key(filer_name))
+        selected = _model_grade(model_grades)
     if selected is None and args.get("grade") and not is_default(str(args["grade"])):
         grade = str(args["grade"])
         number = notch("S&P", grade)

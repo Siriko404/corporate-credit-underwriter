@@ -334,6 +334,8 @@ def _binding_line(decision: dict, led, ctx: dict) -> str:
 def _covenant_value(row: dict, field: str, led) -> str:
     value = _decimal(row.get(field))
     if value is None:
+        if field == "level":
+            return _NOT_STATED
         return _cited_free_text(led, row.get("not_reported_reason") or _NOT_STATED, _marker(row))
     marker = _marker(row)
     unit = str(row.get("unit") or "ratio").lower()
