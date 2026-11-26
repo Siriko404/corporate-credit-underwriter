@@ -1,0 +1,655 @@
+"""Build the R2 model panel with Set 1 inputs from SEC companyfacts and CRSP daily data."""
+from __future__ import annotations
+
+import argparse
+import collections
+import csv
+import datetime as dt
+import gzip
+import json
+import random
+import re
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+try:
+    import pyarrow.parquet as pq
+except ImportError:
+    pq = None
+
+_ROOT = Path(__file__).resolve().parents[2]
+_TOOLS = _ROOT / "skills" / "credit-review" / "tools"
+if str(_TOOLS) not in sys.path:
+    sys.path.insert(0, str(_TOOLS))
+
+import spread
+
+from . import build_panel, features, lm_headers, r1_labels, ratings_parser
+
+_AGENCY = {"sp": "S&P", "moodys": "Moody's", "fitch": "Fitch"}
+_FORM = "10-K"
+_NEEDED = ("PERMNO", "date", "SHRCD", "PRC", "RET", "SHROUT", "vwretd")
+_MEMBER_CIK = re.compile(r"(\d+)\.json$", re.I)
+_ZIP_MEMBER = re.compile(r"\.csv$", re.I)
+_BOUNDARY = dt.timedelta(days=400)
+_SET1_COLUMNS = [
+    ("n_years", "n_years"), ("disclosure", "disclosure"),
+    ("coverage_1", "coverage_pieces"), ("coverage_2", "coverage_pieces"),
+    ("coverage_3", "coverage_pieces"), ("coverage_4", "coverage_pieces"),
+    ("op_margin", "op_margin"), ("ltd_ta", "ltd_ta"), ("td_ta", "td_ta"),
+    ("size", "size"), ("beta", "beta"), ("se", "se"),
+]
+_PANEL_FIELDS = [
+    "cik", "stock_key", "filing_date", "fiscal_year", "agency", "notch",
+    "n_years", "disclosure", "coverage_1", "coverage_2", "coverage_3",
+    "coverage_4", "op_margin", "ltd_ta", "td_ta", "size", "beta", "se",
+    "missing_size", "missing_beta", "missing_se", "missing_inputs",
+]
+_MISSING = ("size", "beta", "se", "op_margin", "ltd_ta", "td_ta")
+
+
+class InputError(Exception):
+    """Bad or missing input; the CLI maps this to exit status 2."""
+
+
+def _day(value):
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if value in (None, ""):
+        return None
+    return dt.date.fromisoformat(str(value).strip()[:10])
+
+
+def _cik(value):
+    text = str(value or "").strip()
+    return text.zfill(10) if text.isdigit() else ""
+
+
+def _permno(value):
+    if value is None or value == "":
+        return ""
+    try:
+        return str(int(float(str(value).strip())))
+    except (TypeError, ValueError):
+        return str(value).strip()
+
+
+def _float(value):
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text or text.casefold() in ("na", "nan", "none", "null"):
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _month(value):
+    text = str(value or "").strip()
+    if len(text) >= 10:
+        return text[:7]
+    if re.fullmatch(r"\d{6}", text):
+        return text[:4] + "-" + text[4:6]
+    return text[:7]
+
+
+def _sic_excluded(sic):
+    try:
+        value = int(str(sic).strip())
+    except (TypeError, ValueError):
+        return False
+    return 6000 <= value <= 6799 or 4900 <= value <= 4949
+
+
+def _notch(agency, grade):
+    label = str(grade or "").strip()
+    if agency == "S&P":
+        text = label.split("/")[0]
+        table = {r: i for i, r in enumerate(
+            "AAA AA+ AA AA- A+ A A- BBB+ BBB BBB- BB+ BB BB- B+ B B- "
+            "CCC+ CCC CCC- CC C".split(), 1)}
+        table.update({"SD": 22, "D": 22})
+        return table.get(text)
+    return ratings_parser.scale.notch(agency, label)
+
+
+def _series_ok(row, agency):
+    kind = ratings_parser._agency(agency)
+    sec = str(row.get("sec_class") or "").strip().casefold()
+    rating_type = str(row.get("rating_type") or "").strip().casefold()
+    subtype = str(row.get("rating_subtype") or "").strip().casefold()
+    if kind == "sp":
+        return (sec == "corporate" and rating_type == "issuer credit rating"
+                and subtype == "foreign currency lt")
+    if kind == "moody":
+        return rating_type in ("lt corporate family ratings", "lt issuer rating")
+    if kind == "fitch":
+        return rating_type == "long term issuer default rating"
+    return False
+
+
+def load_cpi(path):
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("cpi is not a file")
+    values = {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            month = _month(row.get("month") or row.get("date"))
+            value = _float(row.get("cpi"))
+            if month and value is not None:
+                values[month] = value
+    return values
+
+
+def _cpi_at(values, day):
+    if day is None or not values:
+        return None
+    target = _day(day).strftime("%Y-%m")
+    keys = sorted(values)
+    eligible = [key for key in keys if key <= target]
+    return values[eligible[-1]] if eligible else values[keys[0]]
+
+
+def load_links(path):
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("links is not a file")
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    links = {}
+    info = {}
+    has_us = bool(rows and "us" in rows[0])
+    for row in rows:
+        key = str(row.get("obligor_id") or "").strip()
+        cik = _cik(row.get("cik"))
+        if not cik:
+            continue
+        if key:
+            links[key] = cik
+        record = info.setdefault(cik, {"us": False, "sic": ""})
+        if not has_us or str(row.get("us") or "").strip() == "1":
+            record["us"] = True
+        if str(row.get("sic") or "").strip():
+            record["sic"] = str(row.get("sic") or "").strip()
+    return links, info, len(rows)
+
+
+def load_events(path, agency):
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("events is not a file")
+    label = _AGENCY[agency]
+    events = []
+    for position, row in enumerate(ratings_parser.read_events(path)):
+        if str(row.get("agency") or "").strip() != label:
+            continue
+        if not _series_ok(row, label):
+            continue
+        grade = str(row.get("rating") or "").strip()
+        notch = _notch(label, grade)
+        if notch is None:
+            continue
+        item = dict(row)
+        item["grade"] = grade
+        item["notch"] = notch
+        item["seq"] = position
+        events.append(item)
+    return events
+
+
+def _member_cik(name):
+    match = _MEMBER_CIK.search(name)
+    return _cik(match.group(1)) if match else ""
+
+
+def read_companyfacts(path, ciks):
+    """Stream only the requested CIK members out of the companyfacts zip."""
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("companyfacts is not a file")
+    wanted = set(ciks)
+    docs = {}
+    with zipfile.ZipFile(str(path)) as archive:
+        for name in archive.namelist():
+            cik = _member_cik(name)
+            if not cik or cik not in wanted:
+                continue
+            with archive.open(name) as handle:
+                docs[cik] = json.loads(handle.read().decode("utf-8"))
+    return docs
+
+
+def _tag_rules():
+    path = _ROOT / "skills" / "credit-review" / "data" / "tag_rules.json"
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _alias_long_term_debt(rows):
+    lines = {row["line"]: row for row in rows}
+    if "long_term_debt" in lines:
+        return rows
+    noncurrent = lines.get("debt_noncurrent")
+    if noncurrent is None:
+        return rows
+    extra = dict(noncurrent)
+    extra["line"] = "long_term_debt"
+    return rows + [extra]
+
+
+def build_snapshots(doc, rules, permno=None):
+    """Return one first-filed 10-K snapshot per accession, with current-period rows."""
+    grouped = collections.defaultdict(
+        lambda: collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(list)))
+    )
+    facts = (doc or {}).get("facts") or {}
+    for taxonomy, tags in facts.items():
+        for tag, node in (tags or {}).items():
+            for unit, entries in ((node or {}).get("units") or {}).items():
+                for fact in entries or []:
+                    if str(fact.get("form") or "").strip().upper() != _FORM:
+                        continue
+                    accn = str(fact.get("accn") or "").strip()
+                    if not accn:
+                        continue
+                    grouped[accn][taxonomy][tag][unit].append(fact)
+
+    snapshots = []
+    for accn, taxonomy in grouped.items():
+        all_facts = [
+            fact for tags in taxonomy.values() for tag in tags.values()
+            for unit in tag.values() for fact in unit
+        ]
+        filed_values = [fact.get("filed") for fact in all_facts if fact.get("filed")]
+        if not filed_values:
+            continue
+        filed = _day(min(filed_values))
+        asset_facts = (
+            taxonomy.get("us-gaap", {}).get("Assets", {}).get("USD", [])
+        )
+        ends = [fact.get("end") for fact in asset_facts if fact.get("end")]
+        if not ends:
+            ends = [fact.get("end") for fact in all_facts if fact.get("end")]
+        if not ends:
+            continue
+        period_end = _day(max(ends))
+        filtered_facts = {}
+        for taxonomy_name, tags in taxonomy.items():
+            filtered_tags = {}
+            for tag, units in tags.items():
+                filtered_tags[tag] = {
+                    "units": {unit: list(entries) for unit, entries in units.items()}
+                }
+            filtered_facts[taxonomy_name] = filtered_tags
+        filtered = filtered_facts
+        try:
+            built = spread.build(filtered, period_end, accn, rules)
+        except (ValueError, KeyError, TypeError):
+            continue
+        rows = []
+        for row in built.get("rows", []):
+            if row.get("period_end") != period_end.isoformat():
+                continue
+            item = dict(row)
+            item["filed"] = filed.isoformat()
+            rows.append(item)
+        if not rows:
+            continue
+        rows = _alias_long_term_debt(rows)
+        if permno is not None and permno != "":
+            rows.append({"line": "stock_key", "value": int(permno),
+                         "filed": filed.isoformat(), "accn": accn})
+        snapshots.append({
+            "accn": accn, "filed": filed, "fy": period_end.year,
+            "fy_end": period_end, "rows": rows,
+        })
+    snapshots.sort(key=lambda item: item["filed"])
+    return snapshots
+
+
+def _pick_snapshot(snapshots, filed, period):
+    if not snapshots:
+        return None
+    eligible = snapshots
+    if period is not None:
+        exact = [s for s in snapshots if abs((s["fy_end"] - period).days) <= 10]
+        eligible = exact or [s for s in snapshots if s["fy_end"].year == period.year]
+        if not eligible:
+            return None
+    before = [s for s in eligible if s["filed"] <= filed + dt.timedelta(days=10)]
+    if before:
+        return max(before, key=lambda s: (s["filed"], s["accn"]))
+    return min(eligible, key=lambda s: abs((s["filed"] - filed).days))
+
+
+def _market_row(source):
+    permno = _permno(source.get("PERMNO"))
+    day = _day(source.get("date"))
+    if not permno or day is None:
+        return None
+    return {
+        "permno": permno, "date": day, "shrcd": source.get("SHRCD"),
+        "prc": _float(source.get("PRC")), "ret": _float(source.get("RET")),
+        "shrout": _float(source.get("SHROUT")), "vwretd": _float(source.get("vwretd")),
+    }
+
+
+def _parquet_files(dsf_dir):
+    found = []
+    for path in sorted(Path(dsf_dir).glob("CRSP_DSF_*_Q*.parquet")):
+        found.append(path)
+    if not found:
+        raise InputError("no DSF parquet files found")
+    return found
+
+
+def _parquet_rows(path, needed, lo, hi):
+    if pq is None:
+        raise InputError("pyarrow is required to read parquet")
+    parquet = pq.ParquetFile(str(path))
+    names = set(parquet.schema_arrow.names)
+    missing = [name for name in _NEEDED if name not in names]
+    if missing:
+        raise InputError("DSF parquet is missing needed columns")
+    for batch in parquet.iter_batches(columns=list(_NEEDED), batch_size=32768):
+        data = batch.to_pydict()
+        for index in range(batch.num_rows):
+            row = _market_row({name: data[name][index] for name in _NEEDED})
+            if row is None or row["permno"] not in needed:
+                continue
+            if lo is not None and row["date"] < lo:
+                continue
+            if hi is not None and row["date"] > hi:
+                continue
+            yield row
+
+
+def _zip_rows(path, needed, lo, hi):
+    path = Path(path)
+    if not path.is_file():
+        raise InputError("dsf-zip is not a file")
+    with zipfile.ZipFile(str(path)) as archive:
+        members = [name for name in archive.namelist() if _ZIP_MEMBER.search(name)]
+        if not members:
+            raise InputError("dsf-zip has no CSV member")
+        for name in members:
+            with archive.open(name) as raw:
+                import io
+                reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
+                if not reader.fieldnames or not set(_NEEDED) <= set(reader.fieldnames):
+                    raise InputError("dsf-zip CSV is missing needed columns")
+                for source in reader:
+                    row = _market_row(source)
+                    if row is None or row["permno"] not in needed:
+                        continue
+                    if lo is not None and row["date"] < lo:
+                        continue
+                    if hi is not None and row["date"] > hi:
+                        continue
+                    yield row
+
+
+def load_market(dsf_dir, dsf_zip, permnos, lo, hi):
+    needed = {str(permno) for permno in permnos}
+    stocks = collections.defaultdict(dict)
+    index = {}
+    kept = 0
+    for rows in (_parquet_rows(path, needed, lo, hi) for path in _parquet_files(dsf_dir)):
+        for row in rows:
+            kept += 1
+            stocks[row["permno"]][row["date"]] = row
+            if row["vwretd"] is not None:
+                index.setdefault(row["date"], row["vwretd"])
+    for row in _zip_rows(dsf_zip, needed, lo, hi):
+        kept += 1
+        stocks[row["permno"]][row["date"]] = row
+        if row["vwretd"] is not None:
+            index.setdefault(row["date"], row["vwretd"])
+    stock_lists = {
+        int(permno): [
+            (day, item["ret"], item["prc"], item["shrout"])
+            for day, item in sorted(by_day.items())
+        ]
+        for permno, by_day in stocks.items()
+    }
+    return stock_lists, sorted(index.items()), kept
+
+
+def _load_headers(path):
+    if not Path(path).is_file():
+        raise InputError("headers is not a file")
+    headers = lm_headers.load(path)
+    result = []
+    seen = set()
+    for row in headers:
+        cik = _cik(row.get("cik"))
+        filed = _day(row.get("filing_date"))
+        form = str(row.get("form") or "").strip().upper()
+        if not cik or filed is None or form != _FORM:
+            continue
+        period = _day(row.get("period"))
+        key = (cik, filed, period)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({
+            "cik": cik, "filed": filed, "period": period,
+            "sic": str(row.get("sic") or "").strip(),
+            "fy": period.year if period is not None else filed.year,
+        })
+    return result
+
+
+def _select_ciks(info, ciks_file, slice_n, seed):
+    eligible = sorted(
+        cik for cik, record in info.items()
+        if record["us"] and not _sic_excluded(record["sic"])
+    )
+    if ciks_file:
+        path = Path(ciks_file)
+        if not path.is_file():
+            raise InputError("ciks is not a file")
+        wanted = {
+            _cik(line.split("#", 1)[0].strip())
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.split("#", 1)[0].strip()
+        }
+        return [cik for cik in eligible if cik in wanted]
+    if slice_n is not None:
+        if slice_n < 0:
+            raise InputError("slice must be non-negative")
+        if slice_n >= len(eligible):
+            return eligible
+        return sorted(random.Random(seed).sample(eligible, slice_n))
+    return eligible
+
+
+def _map_permnos(ciks, headers, ccm, compustat):
+    dates_by_cik = collections.defaultdict(list)
+    for header in headers:
+        dates_by_cik[header["cik"]].append(header["filed"])
+    compustat_rows = r1_labels.load_compustat(compustat)
+    ccm_rows = r1_labels._read_parquet(
+        ccm, ("gvkey", "linkprim", "linktype", "lpermno", "linkdt", "linkenddt"))
+    return r1_labels.map_permnos(
+        ciks, dates_by_cik, headers, ccm_rows, [], compustat_rows)
+
+
+def _value(row, key):
+    value = row.get(key)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, list):
+        return ";".join("" if item is None else str(item) for item in value)
+    return "" if value is None else str(value)
+
+
+def _panel_row(row, permno):
+    set1 = row.get("set1") or {}
+    values = {}
+    for column, key in _SET1_COLUMNS:
+        if key == "coverage_pieces":
+            pieces = set1.get(key) or [None, None, None, None]
+            values[column] = pieces[int(column[-1]) - 1]
+        else:
+            values[column] = set1.get(key)
+    missing = [name for name in _MISSING if set1.get(name) is None]
+    out = {
+        "cik": row["cik"], "stock_key": permno, "filing_date": row["filed"],
+        "fiscal_year": row["fy"], "agency": row["agency"], "notch": row["notch"],
+    }
+    for column, _ in _SET1_COLUMNS:
+        out[column] = _value(values, column)
+    out["missing_size"] = int(set1.get("size") is None)
+    out["missing_beta"] = int(set1.get("beta") is None)
+    out["missing_se"] = int(set1.get("se") is None)
+    out["missing_inputs"] = ";".join(missing)
+    return out
+
+
+def _write_panel(path, rows):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=_PANEL_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _write_timing(path, timing):
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(timing, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+
+
+def _stage(start, rows):
+    return {"rows": int(rows), "seconds": round(time.monotonic() - start, 6)}
+
+
+def _run(args):
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    timing = {}
+
+    start = time.monotonic()
+    links, info, link_rows = load_links(args.links)
+    selected = _select_ciks(info, args.ciks, args.slice_n, args.seed)
+    headers = _load_headers(args.headers)
+    scoped_headers = [row for row in headers if row["cik"] in set(selected)]
+    permnos, _ = _map_permnos(selected, scoped_headers, args.ccm, args.compustat)
+    selected = [cik for cik in selected if cik in permnos]
+    scoped_headers = [row for row in scoped_headers if row["cik"] in set(selected)]
+    timing["links"] = _stage(start, len(permnos))
+
+    start = time.monotonic()
+    filings = []
+    for header in scoped_headers:
+        if _sic_excluded(header["sic"]):
+            continue
+        filings.append(header)
+    timing["filings"] = _stage(start, len(filings))
+
+    start = time.monotonic()
+    cf_ciks = sorted({row["cik"] for row in filings})
+    docs = read_companyfacts(args.companyfacts, cf_ciks)
+    timing["companyfacts_read"] = _stage(start, len(docs))
+
+    snapshot_start = time.monotonic()
+    rules = _tag_rules()
+    snapshots_by_cik = {}
+    for cik in cf_ciks:
+        doc = docs.get(cik)
+        if doc is None:
+            continue
+        snapshots_by_cik[cik] = build_snapshots(doc, rules, permnos.get(cik))
+    snapshot_seconds = time.monotonic() - snapshot_start
+
+    start = time.monotonic()
+    cpi = load_cpi(args.cpi)
+    filings_by_cik = collections.defaultdict(list)
+    for header in filings:
+        snapshots = snapshots_by_cik.get(header["cik"]) or []
+        snapshot = _pick_snapshot(snapshots, header["filed"], header["period"])
+        if snapshot is None:
+            continue
+        filing = dict(header)
+        filing["accn"] = snapshot["accn"]
+        filing["fy_end"] = header["period"] or snapshot["fy_end"]
+        filing["agency"] = _AGENCY[args.agency]
+        filings_by_cik[header["cik"]].append(filing)
+    filing_rows = [filing for group in filings_by_cik.values() for filing in group]
+    if filing_rows:
+        lo = min(row["fy_end"] for row in filing_rows) - _BOUNDARY
+        hi = max(row["fy_end"] for row in filing_rows)
+    else:
+        lo = hi = None
+    stock_lists, index, market_rows = load_market(
+        args.dsf_dir, args.dsf_zip, permnos.values(), lo, hi)
+    timing["market_inputs"] = _stage(start, market_rows)
+
+    cpi_by_year = {}
+    for filing in filing_rows:
+        value = _cpi_at(cpi, filing["fy_end"])
+        if value is not None:
+            cpi_by_year[filing["fy"]] = value
+    prices = {"stocks": stock_lists, "index": index, "cpi": cpi_by_year}
+
+    start = time.monotonic()
+    events = load_events(args.events, args.agency)
+    built = build_panel.build(
+        filing_rows, snapshots_by_cik, events, links, prices=prices)
+    panel = []
+    for row in built:
+        notch = row.get("notch")
+        if notch is None or notch >= 22:
+            continue
+        permno = permnos.get(row["cik"])
+        if not permno:
+            continue
+        panel.append(_panel_row(row, permno))
+    panel.sort(key=lambda row: (row["cik"], row["filing_date"], row["agency"]))
+    timing["features"] = {
+        "rows": len(panel),
+        "seconds": round(snapshot_seconds + time.monotonic() - start, 6),
+    }
+
+    start = time.monotonic()
+    _write_panel(out / "panel.csv", panel)
+    timing["write"] = _stage(start, len(panel))
+    _write_timing(out / "timing.json", timing)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="R2 panel and Set 1 inputs runner")
+    parser.add_argument("--companyfacts", required=True)
+    parser.add_argument("--dsf-dir", required=True)
+    parser.add_argument("--dsf-zip", required=True)
+    parser.add_argument("--cpi", required=True)
+    parser.add_argument("--links", required=True)
+    parser.add_argument("--events", required=True)
+    parser.add_argument("--headers", required=True)
+    parser.add_argument("--ccm", required=True)
+    parser.add_argument("--compustat", required=True)
+    parser.add_argument("--agency", required=True, choices=tuple(_AGENCY))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--ciks")
+    selection.add_argument("--slice", dest="slice_n", type=int)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (InputError, OSError, ValueError, KeyError, csv.Error,
+            zipfile.BadZipFile, json.JSONDecodeError) as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
