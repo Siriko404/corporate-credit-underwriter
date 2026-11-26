@@ -105,6 +105,11 @@
     "tags": ["Assets"]
   },
   {
+    "line": "liabilities_and_equity",
+    "kind": "balance",
+    "tags": ["LiabilitiesAndStockholdersEquity", "LiabilitiesAndEquity"]
+  },
+  {
     "line": "total_liabilities",
     "kind": "balance",
     "tags": ["Liabilities"]

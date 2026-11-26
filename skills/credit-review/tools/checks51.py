@@ -73,6 +73,23 @@ def _filing_unit(debt_row: dict | None, facilities: list[dict]) -> Decimal:
     return Decimal(1000)
 
 
+def _balance_liabilities(data: dict) -> tuple[Decimal | None, bool]:
+    """Total liabilities and whether it was bridged from the L+E total.
+
+    Many retailers report "total liabilities and shareholders' equity" but no
+    "total liabilities" line.  Liabilities = L+E total - equity - NCI.
+    """
+    reported = _value(data.get("total_liabilities"))
+    if reported is not None:
+        return reported, False
+    total = _value(data.get("liabilities_and_equity"))
+    equity = _value(data.get("total_equity"))
+    if total is None or equity is None:
+        return None, False
+    bridged = total - equity - _or_zero(_value(data.get("nci")))
+    return bridged, True
+
+
 def identities(facts: dict) -> list[dict]:
     """One balance and (where the inputs exist) one income check per fiscal year."""
     out = []
@@ -89,16 +106,22 @@ def identities(facts: dict) -> list[dict]:
         tol = max(_scale(unit), _TOL_FRACTION * max(abs(assets), abs(revenue or _ZERO)))
 
         disc_ops = _value(data.get("disc_ops"))
+        liabilities, bridged = _balance_liabilities(data)
         residual = (
             assets
-            - _or_zero(_value(data.get("total_liabilities")))
+            - _or_zero(liabilities)
             - _or_zero(_value(data.get("total_equity")))
             - _or_zero(_value(data.get("nci")))
             - _or_zero(disc_ops)
         )
         if abs(residual) <= tol:
             status, text = "pass", "balance ties"
+        elif liabilities is None:
+            status = "not computed"
+            text = f"not computed (no total liabilities line; residual {_plain(residual)})"
         elif disc_ops is not None:
+            status, text = "warn", f"balance residual {_plain(residual)}"
+        elif bridged:
             status, text = "warn", f"balance residual {_plain(residual)}"
         else:
             status = "unverifiable"
@@ -149,19 +172,24 @@ def debt_tie(facts: dict, kept: list[dict]) -> list[dict]:
     disclosed = lease is not None and lease != _ZERO
 
     total_debt = _row_value(debt_row, "total_debt") if debt_row is not None else None
+    if total_debt is not None:
+        issuance_costs = _row_value(debt_row, "issuance_costs")
+        discount = _row_value(debt_row, "discount")
+    else:
+        total_debt = _value(year_row.get("total_debt"))
+        if total_debt is None:
+            total_debt = _value(year_row.get("debt_total"))
+        issuance_costs = _value(year_row.get("issuance_costs"))
+        discount = _value(year_row.get("discount"))
     out = []
-    if debt_row is None or total_debt is None:
+    if total_debt is None:
         out.append({"check": "carrying", "status": "not computed",
                     "text": "not computed (no debt total row)"})
     elif debt_current is None and debt_noncurrent is None:
         out.append({"check": "carrying", "status": "not computed",
                     "text": "not computed (no balance-sheet debt)"})
     else:
-        carrying = (
-            total_debt
-            - _or_zero(_row_value(debt_row, "issuance_costs"))
-            - _or_zero(_row_value(debt_row, "discount"))
-        )
+        carrying = total_debt - _or_zero(issuance_costs) - _or_zero(discount)
         variance = carrying - bs_debt
         out.append({"check": "carrying", "status": _tie_status(variance, tol, disclosed),
                     "variance": variance, "tol": tol})

@@ -102,6 +102,48 @@ def _row(line: str, tag: str, fact: dict, end: str, kind: str, accn: str,
     }
 
 
+def _bridge_total_liabilities(rows: list[dict], no_fact: list[list],
+                              accn: str) -> list[dict]:
+    """Fill total liabilities from a reported L+E total when no Liabilities tag exists.
+
+    Liabilities = LiabilitiesAndStockholdersEquity - equity - noncontrolling interest.
+    Both sides are reported totals, so this is a bridge, never a sum of components.
+    """
+    by_key = {(row["line"], row["period_end"]): row for row in rows}
+    bridged = []
+    for (line, end), total in list(by_key.items()):
+        if line != "liabilities_and_equity":
+            continue
+        if ("total_liabilities", end) in by_key:
+            continue
+        equity = by_key.get(("total_equity", end))
+        if equity is None or equity.get("unit") != total.get("unit"):
+            continue
+        value = total["value"] - equity["value"]
+        nci = by_key.get(("noncontrolling_interest", end))
+        if nci is not None and nci.get("unit") == total.get("unit"):
+            value -= nci["value"]
+        bridged.append({
+            "id": "X_total_liabilities_{0}".format(end[:4]),
+            "kind": "xbrl",
+            "line": "total_liabilities",
+            "value": value,
+            "taxonomy": TAXONOMY,
+            "tag": "derived:LiabilitiesAndStockholdersEquity",
+            "unit": total["unit"],
+            "accn": total.get("accn", accn),
+            "period_end": end,
+            "period_start": None,
+            "alternates": [],
+        })
+    for row in bridged:
+        rows.append(row)
+        missing = ["total_liabilities", row["period_end"]]
+        while missing in no_fact:
+            no_fact.remove(missing)
+    return rows
+
+
 def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dict:
     rows, no_fact, conflicts = [], [], []
     current = fy_end.isoformat() if isinstance(fy_end, date) else str(fy_end)
@@ -140,6 +182,7 @@ def build(companyfacts: dict, fy_end: date, accn: str, rules: list[dict]) -> dic
                 _alternates(qualifying, chosen_tag, chosen_fact, unit),
             ))
 
+    rows = _bridge_total_liabilities(rows, no_fact, accn)
     return {
         "accn": accn,
         "fy_end": current,
