@@ -11,6 +11,16 @@ _FREE_NUM = re.compile(
     r"(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<suffix>\s*(?::1|x|%|to\s+1(?:\.0+)?))?",
     re.I,
 )
+_MONTHS = (
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+)
+PROSE_SKIP = re.compile(
+    r"(?<!\$)\(\d{1,2}\)(?!\s*(?:%|bps|x|:1|million|thousand|billion))"
+    r"|\b(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*(?:19|20)\d{2})?\b"
+    r"|\b(?:" + _MONTHS + r")\.?\s+(?:19|20)\d{2}\b",
+    re.I,
+)
 
 
 class Ledger:
@@ -48,7 +58,7 @@ class Ledger:
         )
 
 
-def cited_text(led: Ledger, text, marker: str) -> str:
+def cited_text(led: Ledger, text, marker: str, *, append_if_empty: bool = True) -> str:
     """Cite every figure in free text while printing each token exactly as written."""
     raw = str(text or "")
 
@@ -58,17 +68,29 @@ def cited_text(led: Ledger, text, marker: str) -> str:
         led.fig(Decimal(token.replace(",", "")), places, marker, "num")
         return f"{match.group(0)} {marker}"
 
+    skips = sorted(
+        [(m.start(), m.end()) for m in common._GRADE_TOKEN.finditer(raw)]
+        + [(m.start(), m.end()) for m in PROSE_SKIP.finditer(raw)]
+    )
+    merged = []
+    for start, end in skips:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
     pieces = []
     count = 0
     pos = 0
-    for grade in common._GRADE_TOKEN.finditer(raw):
-        rendered, used = _FREE_NUM.subn(replace, raw[pos:grade.start()])
+    for start, end in merged:
+        rendered, used = _FREE_NUM.subn(replace, raw[pos:start])
         pieces.append(rendered)
-        pieces.append(grade.group(0))
+        pieces.append(raw[start:end])
         count += used
-        pos = grade.end()
+        pos = end
     rendered, used = _FREE_NUM.subn(replace, raw[pos:])
     pieces.append(rendered)
     count += used
     result = "".join(pieces)
-    return result if count else f"{raw} {marker}"
+    if count:
+        return result
+    return f"{raw} {marker}" if append_if_empty else raw

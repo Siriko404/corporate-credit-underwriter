@@ -53,7 +53,8 @@ def _maturity_bullets(ctx: dict, led) -> list[str]:
             )
         elif row.get("kind") == "facility" and row.get("maturity_date"):
             name = _name_text(led, row.get("name") or _NOT_STATED, marker)
-            lines.append(f"- {name}: {row['maturity_date']} {marker}")
+            suffix = "" if marker in name else f" {marker}"
+            lines.append(f"- {name}: {row['maturity_date']}{suffix}")
     return lines
 
 

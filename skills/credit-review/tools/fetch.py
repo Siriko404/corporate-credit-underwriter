@@ -202,16 +202,7 @@ def _matches_fy(fact: dict, fy_end: date) -> bool:
 
 
 def _revenue_units(companyfacts: dict, fy_end: date, rules: list[dict]) -> set[str]:
-    tags = next((rule.get("tags", []) for rule in rules if rule.get("line") == "revenue"), [])
-    units: set[str] = set()
-    facts = companyfacts.get("facts", {})
-    taxonomy = facts.get("us-gaap", {}) if isinstance(facts, dict) else {}
-    for tag in tags:
-        by_unit = taxonomy.get(tag, {}).get("units", {})
-        for unit, entries in by_unit.items():
-            if any(isinstance(fact, dict) and _matches_fy(fact, fy_end) for fact in entries):
-                units.add(unit)
-    return units
+    return resolve.revenue_units(companyfacts, fy_end, rules, window_days=spread.FY_WINDOW_DAYS)
 
 
 def _document_name(accn: str, hint: str | None) -> str:

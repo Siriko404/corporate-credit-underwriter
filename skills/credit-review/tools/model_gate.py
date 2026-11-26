@@ -170,6 +170,9 @@ def grades(facts: dict, meta: dict, env: dict, importer=importlib.import_module)
     model_dir = Path(str(raw_dir))
     if not model_dir.is_dir():
         return _not_available()
+    src_dir = Path(__file__).resolve().parents[3] / "src"
+    if src_dir.is_dir() and str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
     try:
         infer = importer("crmodel.infer")
     except ImportError:

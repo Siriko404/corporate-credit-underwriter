@@ -5,7 +5,10 @@ import math
 import re
 from pathlib import Path
 
-import joblib
+try:
+    import joblib
+except ImportError:
+    joblib = None
 import numpy as np
 
 from . import features
@@ -62,8 +65,9 @@ def _total_debt(values):
     parts = [values.get(name) for name in (
         "debt_current", "debt_noncurrent", "short_term_borrowings"
     )]
-    if all(value is not None for value in parts):
-        return sum(float(value) for value in parts)
+    present = [float(value) for value in parts if value is not None]
+    if present:
+        return sum(present)
     value = values.get("total_debt")
     return None if value is None else float(value)
 
@@ -161,17 +165,48 @@ def _selected(model_dir):
 
 
 def _artifact_path(model_dir, agency, model_name, input_set):
-    exact = Path(model_dir) / "models" / f"{agency}_{model_name}_{input_set}.joblib"
-    if exact.is_file():
-        return exact
     safe = re.sub(r"[^A-Za-z0-9]+", "_", agency).strip("_")
-    alternate = Path(model_dir) / "models" / f"{safe}_{model_name}_{input_set}.joblib"
-    if alternate.is_file():
-        return alternate
-    raise FileNotFoundError(exact)
+    for stem in (f"{agency}_{model_name}_{input_set}", f"{safe}_{model_name}_{input_set}"):
+        for ext in (".joblib", ".json"):
+            cand = Path(model_dir) / "models" / f"{stem}{ext}"
+            if cand.is_file():
+                return cand
+    raise FileNotFoundError(Path(model_dir) / "models" / f"{agency}_{model_name}_{input_set}.joblib")
+
+
+class _JsonLinearModel:
+    """Lightweight JSON-serialized notch probability model (for stdlib+numpy inference without joblib)."""
+    def __init__(self, weights, intercept, sigma=1.0):
+        self.weights = np.asarray(weights, dtype=float)
+        self.intercept = float(intercept)
+        self.sigma = max(float(sigma), 1e-6)
+        self.classes_ = np.arange(1, 22, dtype=int)
+
+    def predict_proba(self, matrix):
+        x = np.asarray(matrix, dtype=float)
+        preds = x @ self.weights + self.intercept
+        grid = self.classes_[None, :].astype(float)
+        logits = -0.5 * ((preds[:, None] - grid) / self.sigma) ** 2
+        logits -= logits.max(axis=1, keepdims=True)
+        probs = np.exp(logits)
+        probs /= probs.sum(axis=1, keepdims=True)
+        return probs
 
 
 def _load_artifact(path):
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        payload = _read_json(path)
+        names = payload.get("features")
+        embedded = payload.get("train_medians")
+        model = _JsonLinearModel(
+            payload["weights"], payload.get("intercept", 10.0), payload.get("sigma", 1.0)
+        )
+        if not names:
+            raise ValueError("model artifact lacks a model or feature order")
+        return model, list(names), embedded
+    if joblib is None:
+        raise ImportError("joblib is required to load .joblib model artifacts")
     payload = joblib.load(path)
     if isinstance(payload, dict):
         model = payload.get("model", payload.get("estimator"))

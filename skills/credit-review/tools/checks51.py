@@ -86,7 +86,7 @@ def _balance_liabilities(data: dict) -> tuple[Decimal | None, bool]:
     equity = _value(data.get("total_equity"))
     if total is None or equity is None:
         return None, False
-    bridged = total - equity - _or_zero(_value(data.get("nci")))
+    bridged = total - equity - _or_zero(_value(data.get("nci"))) - _or_zero(_value(data.get("mezzanine_equity")))
     return bridged, True
 
 
@@ -112,6 +112,7 @@ def identities(facts: dict) -> list[dict]:
             - _or_zero(liabilities)
             - _or_zero(_value(data.get("total_equity")))
             - _or_zero(_value(data.get("nci")))
+            - _or_zero(_value(data.get("mezzanine_equity")))
             - _or_zero(disc_ops)
         )
         if abs(residual) <= tol:
@@ -134,10 +135,11 @@ def identities(facts: dict) -> list[dict]:
         net_income = _value(data.get("net_income"))
         if pretax is None or tax is None or net_income is None:
             continue
-        income_residual = pretax - tax + _or_zero(disc_ops) - net_income
+        income_disc = disc_ops if disc_ops is not None else _value(data.get("discontinued_operations"))
+        income_residual = pretax - tax + _or_zero(income_disc) - net_income
         if abs(income_residual) <= tol:
             status, text = "pass", "income ties"
-        elif disc_ops is not None:
+        elif income_disc is not None:
             status, text = "warn", f"income residual {_plain(income_residual)}"
         else:
             status = "unverifiable"

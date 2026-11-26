@@ -354,6 +354,9 @@ def main(argv: list[str], project: Path, env: dict, now: datetime) -> int:
             handle.write(review)
         with open(term_path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(term)
+        failed_path = run / "FAILED.md"
+        if failed_path.exists():
+            failed_path.unlink()
         archive = _archive(project, run, ctx["meta"], stamp)
     except Exception:
         common.fail(run, "finish", "unexpected error in finish", stamp)

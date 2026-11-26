@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import common
 import verdict
-from ledger import Ledger, cited_text as _cited_text
+from ledger import Ledger, PROSE_SKIP as _PROSE_SKIP, cited_text as _cited_text
 
 _NO_RATING = "Agency ratings stated in the 10-K: no agency rating stated in the 10-K"
 _ADJ_FLAG = "adjusted EBITDA differs from GAAP EBITDA by >20%"
@@ -137,14 +137,14 @@ def _name_text(led, text, marker: str) -> str:
     raw = str(text or "")
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
-    return _cited_text(led, raw, marker)
+    return _cited_text(led, raw, marker, append_if_empty=False)
 
 
 def _cited_free_text(led, text, marker: str) -> str:
     raw = str(text or "")
     if not marker or not _NAME_DIGIT.search(raw):
         return raw
-    return _cited_text(led, raw, marker)
+    return _cited_text(led, raw, marker, append_if_empty=False)
 
 
 def _name_marker(ctx: dict, name: str) -> str:
@@ -190,8 +190,19 @@ def _rate_text_fig(led, text, marker: str) -> str:
         shown = led.fig(Decimal(token.replace(",", "")), places, marker, "num")
         return _with_suffix(shown, suffix)
 
-    rendered, count = _RATE_NUMBER.subn(replace, raw)
-    return rendered if count else raw
+    pieces = []
+    count = 0
+    pos = 0
+    for skip in _PROSE_SKIP.finditer(raw):
+        rendered, used = _RATE_NUMBER.subn(replace, raw[pos:skip.start()])
+        pieces.append(rendered)
+        pieces.append(skip.group(0))
+        count += used
+        pos = skip.end()
+    rendered, used = _RATE_NUMBER.subn(replace, raw[pos:])
+    pieces.append(rendered)
+    count += used
+    return "".join(pieces) if count else raw
 
 
 def _to_usd(value, unit) -> Decimal | None:
@@ -299,7 +310,12 @@ def _covenant_rows(ctx: dict, led) -> list[str]:
         item = items.get(name, {})
         headroom = item.get("headroom")
         reason = item.get("reason")
-        status = str(reason or ("met" if _decimal(headroom) is not None and _decimal(headroom) >= 0 else "not met (breach)"))
+        if reason:
+            status = str(reason)
+        elif _decimal(headroom) is None:
+            status = "not computed"
+        else:
+            status = "met" if _decimal(headroom) >= 0 else "not met (breach)"
         rows.append(
             f"| {_name_text(led, name, _marker(row))} | {row.get('facility') or _NOT_STATED} | "
             f"{verdict.direction(row)} | {_covenant_value(row, 'level', led)} | "

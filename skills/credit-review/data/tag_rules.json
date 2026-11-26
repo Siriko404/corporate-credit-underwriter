@@ -11,12 +11,17 @@
   {
     "line": "operating_income",
     "kind": "flow",
-    "tags": ["OperatingIncomeLoss"]
+    "tags": [
+      "OperatingIncomeLoss"
+    ]
   },
   {
     "line": "dep_amort",
     "kind": "flow",
-    "tags": ["DepreciationAndAmortization", "DepreciationDepletionAndAmortization"]
+    "tags": [
+      "DepreciationAndAmortization",
+      "DepreciationDepletionAndAmortization"
+    ]
   },
   {
     "line": "interest_expense",
@@ -39,12 +44,17 @@
   {
     "line": "income_tax",
     "kind": "flow",
-    "tags": ["IncomeTaxExpenseBenefit"]
+    "tags": [
+      "IncomeTaxExpenseBenefit"
+    ]
   },
   {
     "line": "net_income",
     "kind": "flow",
-    "tags": ["ProfitLoss", "NetIncomeLoss"]
+    "tags": [
+      "ProfitLoss",
+      "NetIncomeLoss"
+    ]
   },
   {
     "line": "discontinued_operations",
@@ -61,7 +71,9 @@
       "NetIncomeLossAttributableToNoncontrollingInterest",
       "MinorityInterest"
     ],
-    "kind_overrides": {"MinorityInterest": "balance"}
+    "kind_overrides": {
+      "MinorityInterest": "balance"
+    }
   },
   {
     "line": "cfo",
@@ -74,12 +86,19 @@
   {
     "line": "capex",
     "kind": "flow",
-    "tags": ["PaymentsToAcquirePropertyPlantAndEquipment"]
+    "tags": [
+      "PaymentsToAcquirePropertyPlantAndEquipment"
+    ]
   },
   {
     "line": "dividends",
     "kind": "flow",
-    "tags": ["PaymentsOfDividends", "PaymentsOfDividendsCommonStock", "Dividends", "DividendsCommonStock"]
+    "tags": [
+      "PaymentsOfDividends",
+      "PaymentsOfDividendsCommonStock",
+      "Dividends",
+      "DividendsCommonStock"
+    ]
   },
   {
     "line": "cash",
@@ -92,27 +111,49 @@
   {
     "line": "current_assets",
     "kind": "balance",
-    "tags": ["AssetsCurrent"]
+    "tags": [
+      "AssetsCurrent"
+    ]
   },
   {
     "line": "current_liabilities",
     "kind": "balance",
-    "tags": ["LiabilitiesCurrent"]
+    "tags": [
+      "LiabilitiesCurrent"
+    ]
   },
   {
     "line": "total_assets",
     "kind": "balance",
-    "tags": ["Assets"]
+    "tags": [
+      "Assets"
+    ]
   },
   {
     "line": "liabilities_and_equity",
     "kind": "balance",
-    "tags": ["LiabilitiesAndStockholdersEquity", "LiabilitiesAndEquity"]
+    "tags": [
+      "LiabilitiesAndStockholdersEquity",
+      "LiabilitiesAndEquity"
+    ]
   },
   {
     "line": "total_liabilities",
     "kind": "balance",
-    "tags": ["Liabilities"]
+    "tags": [
+      "Liabilities"
+    ]
+  },
+  {
+    "line": "mezzanine_equity",
+    "kind": "balance",
+    "tags": [
+      "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+      "TemporaryEquityCarryingAmountAttributableToParent",
+      "RedeemableNoncontrollingInterestEquityCarryingAmount",
+      "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
+      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount"
+    ]
   },
   {
     "line": "total_equity",
@@ -134,38 +175,56 @@
   {
     "line": "debt_noncurrent",
     "kind": "balance",
-    "tags": ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"]
+    "tags": [
+      "LongTermDebtNoncurrent",
+      "LongTermDebtAndCapitalLeaseObligations"
+    ]
   },
   {
     "line": "short_term_borrowings",
     "kind": "balance",
-    "tags": ["ShortTermBorrowings", "OtherBorrowings", "LineOfCredit"]
+    "tags": [
+      "ShortTermBorrowings",
+      "OtherBorrowings",
+      "LineOfCredit"
+    ]
   },
   {
     "line": "retained_earnings",
     "kind": "balance",
-    "tags": ["RetainedEarningsAccumulatedDeficit"]
+    "tags": [
+      "RetainedEarningsAccumulatedDeficit"
+    ]
   },
   {
     "line": "ppe_net",
     "kind": "balance",
-    "tags": ["PropertyPlantAndEquipmentNet"]
+    "tags": [
+      "PropertyPlantAndEquipmentNet"
+    ]
   },
   {
     "line": "goodwill",
     "kind": "balance",
-    "tags": ["Goodwill"]
+    "tags": [
+      "Goodwill"
+    ]
   },
   {
     "line": "intangibles",
     "kind": "balance",
-    "tags": ["FiniteLivedIntangibleAssetsNet", "IntangibleAssetsNetExcludingGoodwill"]
+    "tags": [
+      "FiniteLivedIntangibleAssetsNet",
+      "IntangibleAssetsNetExcludingGoodwill"
+    ]
   },
   {
     "line": "shares_outstanding",
     "kind": "balance",
     "unit": "shares",
-    "tags": ["CommonStockSharesOutstanding"]
+    "tags": [
+      "CommonStockSharesOutstanding"
+    ]
   },
   {
     "line": "lease_or_other_debt",

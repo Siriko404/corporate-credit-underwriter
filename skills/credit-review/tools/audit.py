@@ -21,6 +21,10 @@ _NUM = re.compile(
     r"(?P<suffix>x|:1|%|to\s+1(?:\.0+)?)?\s*(?P<close>\))?",
     re.I,
 )
+_MONTHS = (
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+)
 _EXEMPT = re.compile(
     r"\b\d{10}-\d{2}-\d{6}\b"
     r"|\b\d{4}-\d{2}-\d{2}\b"
@@ -29,7 +33,10 @@ _EXEMPT = re.compile(
     r"|\b(?:10-K/A|10-K|10-Q|8-K|40-F|20-F)\b"
     r"|(?<![\w.-])(?:-10|-20|-30|10|20)%(?!\d)"
     r"|\[TRUNCATED:[^\]]*\]"
-    r"|\bAppendix\s+[ABC]\b",
+    r"|\bAppendix\s+[ABC]\b"
+    r"|(?<!\$)\(\d{1,2}\)(?!\s*(?:%|bps|x|:1|million|thousand|billion))"
+    r"|\b(?:" + _MONTHS + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*(?:19|20)\d{2})?\b"
+    r"|\b(?:" + _MONTHS + r")\.?\s+(?:19|20)\d{2}\b",
     re.I,
 )
 _LABEL_LINE = re.compile(r"^\s*[-*]\s+(?P<name>[^:]+):")
@@ -257,7 +264,27 @@ def check(md: str, sources: dict) -> list[str]:
             for i in range(start, end):
                 masked[i] = " "
         masked_text = "".join(masked)
+        # Mask embedded literal phrases (e.g. 'in breach at 0%' inside a table cell)
+        for literal in _LITERALS | ctx["literals"]:
+            if not literal:
+                continue
+            start_at = 0
+            while True:
+                idx = masked_text.find(literal, start_at)
+                if idx == -1:
+                    break
+                for i in range(idx, idx + len(literal)):
+                    masked[i] = " "
+                start_at = idx + len(literal)
+        masked_text = "".join(masked)
+        marker_starts = {start for _, start, _ in marker_spans}
         for match in _EXEMPT.finditer(masked_text):
+            # Do not exempt a percentage that is explicitly followed by a citation marker
+            tail_ws = match.end()
+            while tail_ws < len(line) and line[tail_ws] == " ":
+                tail_ws += 1
+            if match.group(0).endswith("%") and tail_ws in marker_starts:
+                continue
             for i in range(match.start(), match.end()):
                 masked[i] = " "
         masked_text = "".join(masked)
@@ -280,8 +307,7 @@ def check(md: str, sources: dict) -> list[str]:
                     shown = abs(shown)
             if not gap:
                 problems.append(f"uncited number {raw!r}")
-            elif len(gap) > 1:
-                problems.append(f"multiple markers for number {raw!r}")
             else:
-                problems.extend(_check_marker(gap[0][0], shown, line, ctx))
+                for mk in gap:
+                    problems.extend(_check_marker(mk[0], shown, line, ctx))
     return problems

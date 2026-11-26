@@ -155,3 +155,66 @@ def scope(submissions: dict, revenue_units: set[str]) -> None:
         raise Stop("Out of scope: no USD revenue facts")
     if "USD" not in revenue_units:
         raise Stop("Out of scope: revenue not reported in USD")
+def _matches_fy_rev(fact: dict, fy_end: date, window_days: int = 45) -> bool:
+    try:
+        end = date.fromisoformat(fact["end"])
+        start = date.fromisoformat(fact["start"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return abs((end - fy_end).days) <= window_days and 350 <= (end - start).days <= 380
+
+
+def revenue_units(companyfacts: dict, fy_end: date, rules: list[dict], window_days: int = 45) -> set[str]:
+    tags = next((rule.get("tags", []) for rule in rules if rule.get("line") == "revenue"), [])
+    units: set[str] = set()
+    facts = companyfacts.get("facts", {}) if isinstance(companyfacts, dict) else {}
+    taxonomy = facts.get("us-gaap", {}) if isinstance(facts, dict) else {}
+    for tag in tags:
+        by_unit = taxonomy.get(tag, {}).get("units", {})
+        for unit, entries in by_unit.items():
+            if any(isinstance(fact, dict) and _matches_fy_rev(fact, fy_end, window_days) for fact in entries):
+                units.add(unit)
+    return units
+
+
+def check_scope(
+    submissions: dict,
+    as_of: date,
+    *,
+    companyfacts: dict | None = None,
+    rules: list[dict] | None = None,
+    min_filed: date | None = None,
+) -> tuple[bool, str]:
+    """Shared scope predicate used by both FETCH and the skill-test draw."""
+    raw = submissions.get("sic") if isinstance(submissions, dict) else None
+    if raw is None or not str(raw).strip():
+        return False, "SIC code missing"
+    try:
+        sic = int(str(raw).strip())
+    except ValueError:
+        return False, "SIC code missing"
+    if 4900 <= sic <= 4999 or 6000 <= sic <= 6999:
+        return False, f"financial or utility SIC {sic}"
+    rows = annual_filings(submissions, as_of)
+    if not rows:
+        return False, "no 10-K (20-F/40-F only)"
+    latest = rows[0]
+    filed = latest.get("filed") or ""
+    try:
+        filed_date = date.fromisoformat(filed)
+    except ValueError:
+        return False, "no 10-K (20-F/40-F only)"
+    if min_filed is not None and filed_date < min_filed:
+        return False, "10-K older than 18 months"
+    if companyfacts is not None and rules is not None:
+        fy_raw = latest.get("fy_end") or ""
+        try:
+            fy_end = date.fromisoformat(fy_raw)
+        except ValueError:
+            return False, "no USD revenue facts"
+        units = revenue_units(companyfacts, fy_end, rules)
+        if not units:
+            return False, "no USD revenue facts"
+        if "USD" not in units:
+            return False, "revenue not reported in USD"
+    return True, filed

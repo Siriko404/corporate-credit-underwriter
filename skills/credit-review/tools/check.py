@@ -39,12 +39,23 @@ _NUMERIC_FIELDS = {
     "adjusted_ebitda": ("value",),
 }
 _MAX_PHRASES = (
-    "not exceed", "not permitted to exceed", "maximum", "at most", "no greater than",
-    "less than or equal", "shall not be greater than",
+    "not exceed", "not permitted to exceed", "not to exceed", "maximum", "at most",
+    "no greater than", "not greater than", "less than or equal", "shall not be greater than",
+    "not more than", "no more than", "not be more than", "cannot exceed", "may not exceed",
+    "must not exceed",
 )
 _MIN_PHRASES = (
-    "not less than", "not permitted to be less than", "minimum", "at least", "no less than",
-    "greater than or equal", "shall not be less than",
+    "not less than", "not be less than", "not permitted to be less than", "minimum",
+    "at least", "no less than", "greater than or equal", "shall not be less than",
+    "not below", "no lower than", "not fall below",
+)
+_MAX_NAME_HINTS = (
+    "leverage", "debt-to-equity", "debt to equity", "debt/equity",
+    "debt-to-ebitda", "debt to ebitda", "debt/ebitda", "indebtedness to ebitda",
+    "debt-to-capital", "debt to capital",
+)
+_MIN_NAME_HINTS = (
+    "coverage", "liquidity", "net worth", "minimum income", "ebitda floor",
 )
 _ACTUAL_PHRASES = (
     "actual", "was", "were", "as of", "at", "reported", "for the period ended",
@@ -116,6 +127,60 @@ def _direction(quote: str) -> str | None:
         return "maximum"
     if minimum and not maximum:
         return "minimum"
+    return None
+
+
+def _name_hint_direction(name: str) -> str | None:
+    low = str(name or "").casefold()
+    is_max = any(hint in low for hint in _MAX_NAME_HINTS)
+    is_min = any(hint in low for hint in _MIN_NAME_HINTS)
+    if is_max and not is_min:
+        return "maximum"
+    if is_min and not is_max:
+        return "minimum"
+    return None
+
+
+def _direction_for_row(row: dict, quote: str) -> str | None:
+    """Determine covenant direction for a row, handling multi-covenant quotes and ratio-name conventions."""
+    low = quote.lower()
+    level = row.get("level")
+    # 1. Check for 'not to permit ... to exceed <level>' or 'to be less than <level>' near level
+    if level is not None:
+        level_dec = Decimal(str(level))
+        # Find local window before level occurrence
+        for m in re.finditer(r"\d[\d,]*(?:\.\d+)?", low):
+            try:
+                val = Decimal(m.group(0).replace(",", ""))
+            except Exception:
+                continue
+            if val != level_dec:
+                continue
+            before = low[max(0, m.start() - 80):m.start()]
+            has_max = any(p in before for p in _MAX_PHRASES) or (
+                "not to permit" in low[:m.start()] and "to exceed" in before
+            )
+            has_min = any(p in before for p in _MIN_PHRASES) or (
+                "not to permit" in low[:m.start()] and "to be less than" in before
+            )
+            if has_max and not has_min:
+                return "maximum"
+            if has_min and not has_max:
+                return "minimum"
+    # 2. Whole-quote unambiguous direction
+    whole = _direction(quote)
+    if whole is not None:
+        # Allow a leverage ratio listed alongside 'minimum liquidity, income and debt-to-equity ratios'
+        # only when no numeric level is attached to this covenant row and name strongly signals maximum.
+        if level is None and whole == "minimum" and _name_hint_direction(row.get("name") or "") == "maximum":
+            if any(hint in low for hint in _MAX_NAME_HINTS):
+                return "maximum"
+        return whole
+    # 3. No explicit max/min phrase in quote (e.g. 'maintain a Consolidated Total Net Leverage Ratio of 5.00x')
+    has_any_max = any(p in low for p in _MAX_PHRASES)
+    has_any_min = any(p in low for p in _MIN_PHRASES)
+    if not has_any_max and not has_any_min:
+        return _name_hint_direction(row.get("name") or "")
     return None
 
 
@@ -195,7 +260,7 @@ def _check_row(row: dict, passages: list[dict], risk_count: int) -> str | None:
         return f"number not in quote: {missing}"
     quote = common.norm_space(row["quote"])
     if kind == "covenant":
-        if _direction(quote) != row["type"]:
+        if _direction_for_row(row, quote) != row["type"]:
             return TYPE_MISMATCH
         reason = _adjacency(row, quote)
         if reason is not None:

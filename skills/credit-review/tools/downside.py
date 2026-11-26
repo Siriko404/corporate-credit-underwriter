@@ -77,8 +77,12 @@ def _scaled_falls(base: Decimal, direction: str, unit: str, level: Decimal | Non
         else:
             value = base * (Decimal(1) - fall)
         falls[key] = _format(value, unit) if value is not None else "not computed"
-        if value is None or level is None:
+        if value is None:
             breach[key] = False
+        elif base <= 0:
+            breach[key] = True
+        elif level is None:
+            continue
         else:
             breach[key] = value > level if direction == "maximum" else value < level
     return falls, breach
@@ -87,6 +91,35 @@ def _scaled_falls(base: Decimal, direction: str, unit: str, level: Decimal | Non
 def _ratio_key(text) -> str:
     return str(text or "").replace("_", "").replace("/", "").replace(" ", "").casefold()
 
+
+_DEBT_UNITS = {
+    "dollar": Decimal(1), "dollars": Decimal(1),
+    "thousand": Decimal(1000), "thousands": Decimal(1000),
+    "million": Decimal(1000000), "millions": Decimal(1000000),
+    "billion": Decimal(1000000000), "billions": Decimal(1000000000),
+}
+
+
+def _debt_to_ebitda_fallback(kept: list[dict], ratios: dict) -> Decimal | None:
+    ebitda = _ratio(ratios, ("ebitda",))
+    if ebitda is None or ebitda == 0:
+        return None
+    debt_rows = [
+        row for row in (kept or [])
+        if isinstance(row, dict) and row.get("kind") == "debt_total"
+        and verdict.to_decimal(row.get("total_debt")) is not None
+    ]
+    if not debt_rows:
+        return None
+    best = max(
+        debt_rows,
+        key=lambda r: verdict.to_decimal(r.get("total_debt"))
+        * _DEBT_UNITS.get(str(r.get("unit") or "dollars").strip().lower(), Decimal(1)),
+    )
+    debt = verdict.to_decimal(best.get("total_debt")) * _DEBT_UNITS.get(
+        str(best.get("unit") or "dollars").strip().lower(), Decimal(1)
+    )
+    return debt / ebitda
 
 def _ratio(ratios, aliases) -> Decimal | None:
     if not isinstance(ratios, dict):
@@ -135,6 +168,8 @@ def table(kept: list[dict], ratios: dict) -> list[dict]:
         base = reported if reported is not None else _ratio(
             ratios, _LEVERAGE if direction == "maximum" else _COVERAGE,
         )
+        if base is None and direction == "maximum":
+            base = _debt_to_ebitda_fallback(kept, ratios)
         breached = (base is not None and base <= 0) or (
             level is not None
             and base is not None

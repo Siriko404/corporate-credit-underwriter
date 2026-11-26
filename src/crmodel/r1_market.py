@@ -137,12 +137,18 @@ def _zip_date_range(path):
         raise InputError("dsf-zip is not a file")
     with zipfile.ZipFile(str(path)) as archive:
         with archive.open(_zip_member(archive)) as raw:
-            reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
-            if not reader.fieldnames or "date" not in reader.fieldnames:
+            reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
+            header = next(reader, None)
+            if not header or "date" not in header:
                 raise InputError("dsf-zip CSV is missing needed columns")
+            date_idx = header.index("date")
             lo = hi = None
-            for source in reader:
-                day = _day(source.get("date")).isoformat()
+            for row in reader:
+                if date_idx >= len(row):
+                    continue
+                day = row[date_idx][:10]
+                if not day:
+                    continue
                 if lo is None or day < lo:
                     lo = day
                 if hi is None or day > hi:
@@ -226,31 +232,121 @@ class Runner:
             raise InputError("dsf-zip is not a file")
         with zipfile.ZipFile(str(path)) as archive:
             with archive.open(_zip_member(archive)) as raw:
-                reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
-                if not reader.fieldnames or not set(_NEEDED) <= set(reader.fieldnames):
+                reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8", newline=""))
+                header = next(reader, None)
+                if not header or not set(_NEEDED) <= set(header):
                     raise InputError("dsf-zip CSV is missing needed columns")
-                current = None
-                chunk = []
-                for source in reader:
-                    row = _row(source)
+                idx = {name: header.index(name) for name in _NEEDED}
+                i_permno = idx["PERMNO"]
+                i_date = idx["date"]
+                i_shrcd = idx["SHRCD"]
+                i_ret = idx["RET"]
+                i_prc = idx["PRC"]
+                i_shrout = idx["SHROUT"]
+                i_vw = idx["vwretd"]
+
+                carry = {}
+                for permno, crow in self.carry.items():
+                    if _is_common(crow.get("shrcd")):
+                        carry[permno] = (crow["date"], _dec(crow.get("prc")), _dec(crow.get("shrout")))
+
+                day_num = collections.defaultdict(Decimal)
+                day_den = collections.defaultdict(Decimal)
+                out_of_order = {}
+                parquet_index = self.parquet_index
+                vw_by_date = self.vw_by_date
+                vw_first = self.vw_first
+                day_cache = {}
+
+                for raw_row in reader:
                     self.rows_read += 1
-                    self._note_vw(row)
-                    if _is_common(row["shrcd"]):
+                    date_s = raw_row[i_date][:10]
+                    vw_raw = raw_row[i_vw]
+                    if vw_raw:
+                        vw_val = _dec(vw_raw)
+                        if vw_val is not None:
+                            d_obj = day_cache.get(date_s)
+                            if d_obj is None:
+                                d_obj = dt.date.fromisoformat(date_s)
+                                day_cache[date_s] = d_obj
+                            vw_by_date[d_obj].add(vw_val)
+                            if d_obj not in vw_first:
+                                vw_first[d_obj] = vw_val
+
+                    shrcd_raw = raw_row[i_shrcd]
+                    is_comm = _is_common(shrcd_raw)
+                    if is_comm:
                         self.rows_common += 1
-                    key = (row["_permno"], row["date"])
-                    if key in self.parquet_index:
-                        self.overlap_rows += 1
-                        if self._differ(key, row):
-                            self.overlap_differ += 1
+
+                    permno = _permno(raw_row[i_permno])
+                    if parquet_index:
+                        key = (permno, date_s)
+                        if key in parquet_index:
+                            self.overlap_rows += 1
+                            ret_r, prc_r, shr_r = raw_row[i_ret], raw_row[i_prc], raw_row[i_shrout]
+                            if self._differ(key, {"ret": ret_r, "prc": prc_r, "shrout": shr_r}):
+                                self.overlap_differ += 1
+                            continue
+
+                    if not is_comm:
                         continue
-                    if current is None:
-                        current = row["date"]
-                    if row["date"] != current:
-                        self._chunk(chunk)
-                        chunk = []
-                        current = row["date"]
-                    chunk.append(row)
-                self._chunk(chunk)
+
+                    ret_d = _dec(raw_row[i_ret])
+                    prc_d = _dec(raw_row[i_prc])
+                    shr_d = _dec(raw_row[i_shrout])
+
+                    if permno in out_of_order:
+                        out_of_order[permno].append((date_s, ret_d, prc_d, shr_d))
+                        continue
+
+                    prior = carry.get(permno)
+                    if prior is None:
+                        carry[permno] = (date_s, prc_d, shr_d)
+                    elif date_s >= prior[0]:
+                        p_prc, p_shr = prior[1], prior[2]
+                        if ret_d is not None and p_prc is not None and p_shr is not None:
+                            mcap = abs(p_prc) * p_shr
+                            if mcap > 0:
+                                day_num[date_s] += ret_d * mcap
+                                day_den[date_s] += mcap
+                        carry[permno] = (date_s, prc_d, shr_d)
+                    else:
+                        seed = []
+                        orig = self.carry.get(permno)
+                        if orig is not None and _is_common(orig.get("shrcd")):
+                            seed.append((orig["date"], _dec(orig.get("ret")), _dec(orig.get("prc")), _dec(orig.get("shrout"))))
+                        seed.append((prior[0], None, prior[1], prior[2]))
+                        seed.append((date_s, ret_d, prc_d, shr_d))
+                        out_of_order[permno] = seed
+
+                for permno, items in out_of_order.items():
+                    items.sort(key=lambda it: it[0])
+                    for j in range(1, len(items)):
+                        c_date, c_ret, _, _ = items[j]
+                        _, _, p_prc, p_shr = items[j - 1]
+                        if c_ret is not None and p_prc is not None and p_shr is not None:
+                            mcap = abs(p_prc) * p_shr
+                            if mcap > 0:
+                                day_num[c_date] += c_ret * mcap
+                                day_den[c_date] += mcap
+                    last = items[-1]
+                    carry[permno] = (last[0], last[2], last[3])
+
+                for permno, (d_s, prc_d, shr_d) in carry.items():
+                    self.carry[permno] = {
+                        "permno": permno, "_permno": permno, "date": d_s,
+                        "shrcd": 10, "ret": None, "prc": prc_d, "shrout": shr_d, "vwretd": None,
+                    }
+
+                for date_s in sorted(day_den):
+                    den = day_den[date_s]
+                    if den <= 0:
+                        continue
+                    day = day_cache.get(date_s) or _day(date_s)
+                    if self.last_emitted is not None and day <= self.last_emitted:
+                        continue
+                    self.daily.append((day, day_num[date_s] / den))
+                    self.last_emitted = day
 
     def msi_rows(self, path):
         if pq is None:
