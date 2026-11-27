@@ -611,10 +611,14 @@ def _score(model_dir, meta, end, model_name, input_set, rows, raw_values, disclo
                 if median is None:
                     raise ValueError(f"missing training median: {name}")
                 value = median
-                line = (
-                    f"Model grades: imputed {name} with training median "
-                    f"{_number(value)} [data:train_medians.json#{name}]"
-                )
+                if name in _MARKET:
+                    # Licensed-derived: the agent sees that a market input was filled, never which or its value.
+                    line = "Model grades: imputed a market input with its training median"
+                else:
+                    line = (
+                        f"Model grades: imputed {name} with training median "
+                        f"{_number(value)} [data:train_medians.json#{name}]"
+                    )
                 if line not in imputed_lines:
                     imputed_lines.append(line)
             current[name] = value
@@ -660,8 +664,12 @@ def _score(model_dir, meta, end, model_name, input_set, rows, raw_values, disclo
             )
         flagged = _range_names(current, ranges, names, agency, input_set)
         if flagged:
+            # Market inputs are licensed-derived: never named to the agent.
+            shown = [n for n in flagged if n not in _MARKET]
+            if len(shown) < len(flagged):
+                shown.append("a market input")
             lines.append(
-                "input outside training 1st-99th percentile: " + ", ".join(flagged)
+                "input outside training 1st-99th percentile: " + ", ".join(shown)
             )
         if disclosure:
             lines.append(
