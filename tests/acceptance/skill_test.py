@@ -1069,17 +1069,22 @@ def model_grade_check(project, ticker, *, env=None):
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     recomp = _mg.grades(facts, meta, dict(os.environ if env is None else env))
     state = recomp.get("state")
+    # A recomputed line counts as shown if Section 6 holds it raw or as the review prints it
+    # (render_review._model_lines turns data markers into [model grade]).
+    import render_review as _rr
     lines = [str(x) for x in (recomp.get("lines") or [])]
+    shown_lines = set(sec6.splitlines())
+    shown = lambda x: x in shown_lines or (_rr._model_lines({"model": {"lines": [x]}}) or [x])[0] in shown_lines
     if state == "graded":
         grade_lines = [x for x in lines if re.match(r"^Model grades: .+ predicted ", x)]
-        missing = [x for x in grade_lines if x not in sec6.splitlines()]
+        missing = [x for x in grade_lines if not shown(x)]
         ok = bool(grade_lines) and not missing and len(grade_lines) == len(recomp.get("grades") or [])
         return {"pass": ok, "state": state, "grades": recomp.get("grades") or [],
                 "reason": "" if ok else f"grade lines not in Section 6 verbatim: {missing or 'none recomputed'}"}
     if state == "no price":
         line = lines[0] if lines else ""
         true_reason = _NO_LICENSED_PREFIX in line
-        ok = true_reason and line in sec6.splitlines()
+        ok = true_reason and shown(line)
         return {"pass": ok, "state": state, "no_licensed_data": bool(true_reason),
                 "reason": "" if ok else f"no-price line {line!r} is not the no-licensed-data reason or not in Section 6"}
     line = lines[0] if lines else ""
