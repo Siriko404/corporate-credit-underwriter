@@ -44,14 +44,16 @@
     "kind": "flow",
     "tags": [
       "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
-      "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+      "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+      "IncomeLossFromContinuingOperationsBeforeIncomeTaxes"
     ]
   },
   {
     "line": "income_tax",
     "kind": "flow",
     "tags": [
-      "IncomeTaxExpenseBenefit"
+      "IncomeTaxExpenseBenefit",
+      "IncomeTaxExpenseBenefitContinuingOperations"
     ]
   },
   {
@@ -59,6 +61,14 @@
     "kind": "flow",
     "tags": [
       "IncomeLossFromEquityMethodInvestments"
+    ]
+  },
+  {
+    "line": "continuing_ops",
+    "kind": "flow",
+    "tags": [
+      "IncomeLossFromContinuingOperationsIncludingPortionAttributableToNoncontrollingInterest",
+      "IncomeLossFromContinuingOperations"
     ]
   },
   {
@@ -74,7 +84,9 @@
     "kind": "flow",
     "tags": [
       "IncomeLossFromDiscontinuedOperationsNetOfTax",
-      "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity"
+      "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity",
+      "DiscontinuedOperationIncomeLossFromDiscontinuedOperationDuringPhaseOutPeriodNetOfTax",
+      "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTax"
     ]
   },
   {
@@ -87,6 +99,15 @@
     "kind_overrides": {
       "MinorityInterest": "balance"
     }
+  },
+  {
+    "line": "nci_balance",
+    "kind": "balance",
+    "tags": [
+      "MinorityInterest",
+      "NoncontrollingInterestInVariableInterestEntity",
+      "NoncontrollingInterestInConsolidatedEntity"
+    ]
   },
   {
     "line": "cfo",
@@ -147,7 +168,8 @@
     "kind": "balance",
     "tags": [
       "LiabilitiesAndStockholdersEquity",
-      "LiabilitiesAndEquity"
+      "LiabilitiesAndEquity",
+      "LiabilitiesAndPartnersCapital"
     ]
   },
   {
@@ -163,10 +185,23 @@
     "tags": [
       "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
       "TemporaryEquityCarryingAmountAttributableToParent",
+      "TemporaryEquityCarryingAmount",
+      "TemporaryEquityRedemptionValue",
+      "TemporaryEquityValueExcludingAdditionalPaidInCapital",
+      "RedeemablePreferredStockCarryingAmount",
+      "ConvertiblePreferredStockCarryingAmount",
       "RedeemableNoncontrollingInterestEquityCarryingAmount",
       "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
-      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount",
-      "TemporaryEquityValueExcludingAdditionalPaidInCapital"
+      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount"
+    ]
+  },
+  {
+    "line": "redeemable_nci",
+    "kind": "balance",
+    "tags": [
+      "RedeemableNoncontrollingInterestEquityCarryingAmount",
+      "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
+      "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount"
     ]
   },
   {
@@ -174,7 +209,10 @@
     "kind": "balance",
     "tags": [
       "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
-      "StockholdersEquity"
+      "StockholdersEquity",
+      "PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
+      "PartnersCapital",
+      "MembersEquity"
     ]
   },
   {

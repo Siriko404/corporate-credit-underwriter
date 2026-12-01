@@ -19,6 +19,20 @@ _SCALES = {
     "billion": Decimal(1000000000), "billions": Decimal(1000000000),
 }
 
+_EQUITY_INCLUDES_NCI_TAGS = frozenset({
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
+})
+_MEZZ_INCLUDES_RNCI_TAGS = frozenset({
+    "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount",
+})
+_PRETAX_BEFORE_EQ_TAG = (
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
+)
+
 
 def _scale(unit) -> Decimal:
     return _SCALES.get(str(unit or "").strip().lower(), _ONE)
@@ -35,6 +49,10 @@ def _value(fact) -> Decimal | None:
     if raw is None or raw == "":
         return None
     return Decimal(str(raw)) * _scale(unit)
+
+
+def _tag(fact) -> str | None:
+    return fact.get("tag") if isinstance(fact, dict) else None
 
 
 def _or_zero(value: Decimal | None) -> Decimal:
@@ -73,11 +91,28 @@ def _filing_unit(debt_row: dict | None, facilities: list[dict]) -> Decimal:
     return Decimal(1000)
 
 
+def _balance_nci(data: dict) -> Decimal:
+    """Balance-sheet noncontrolling interest not already included in total_equity."""
+    explicit = _value(data.get("nci"))
+    if explicit is not None:
+        return explicit
+    if _tag(data.get("total_equity")) in _EQUITY_INCLUDES_NCI_TAGS:
+        return _ZERO
+    return _or_zero(_value(data.get("nci_balance")))
+
+
+def _balance_redeemable_nci(data: dict) -> Decimal:
+    """Redeemable NCI not already included in mezzanine_equity."""
+    if _tag(data.get("mezzanine_equity")) in _MEZZ_INCLUDES_RNCI_TAGS:
+        return _ZERO
+    return _or_zero(_value(data.get("redeemable_nci")))
+
+
 def _balance_liabilities(data: dict) -> tuple[Decimal | None, bool]:
     """Total liabilities and whether it was bridged from the L+E total.
 
     Many retailers report "total liabilities and shareholders' equity" but no
-    "total liabilities" line.  Liabilities = L+E total - equity - NCI.
+    "total liabilities" line.  Liabilities = L+E total - equity - mezzanine - NCI.
     """
     reported = _value(data.get("total_liabilities"))
     if reported is not None:
@@ -86,7 +121,13 @@ def _balance_liabilities(data: dict) -> tuple[Decimal | None, bool]:
     equity = _value(data.get("total_equity"))
     if total is None or equity is None:
         return None, False
-    bridged = total - equity - _or_zero(_value(data.get("nci"))) - _or_zero(_value(data.get("mezzanine_equity")))
+    bridged = (
+        total
+        - equity
+        - _balance_nci(data)
+        - _or_zero(_value(data.get("mezzanine_equity")))
+        - _balance_redeemable_nci(data)
+    )
     return bridged, True
 
 
@@ -111,10 +152,13 @@ def identities(facts: dict) -> list[dict]:
             assets
             - _or_zero(liabilities)
             - _or_zero(_value(data.get("total_equity")))
-            - _or_zero(_value(data.get("nci")))
+            - _balance_nci(data)
             - _or_zero(_value(data.get("mezzanine_equity")))
+            - _balance_redeemable_nci(data)
             - _or_zero(disc_ops)
         )
+        liab_eq = _value(data.get("liabilities_and_equity"))
+        bs_total_ties = liab_eq is not None and abs(assets - liab_eq) <= tol
         if abs(residual) <= tol:
             status, text = "pass", "balance ties"
         elif liabilities is None:
@@ -124,6 +168,9 @@ def identities(facts: dict) -> list[dict]:
             status, text = "warn", f"balance residual {_plain(residual)}"
         elif bridged:
             status, text = "warn", f"balance residual {_plain(residual)}"
+        elif bs_total_ties:
+            status = "warn"
+            text = f"balance residual {_plain(residual)} (Assets equals LiabilitiesAndStockholdersEquity; unmapped balance-sheet line)"
         else:
             status = "unverifiable"
             text = f"unverifiable (discontinued operations not reported; residual {_plain(residual)})"
@@ -136,15 +183,10 @@ def identities(facts: dict) -> list[dict]:
         if pretax is None or tax is None or net_income is None:
             continue
         income_disc = disc_ops if disc_ops is not None else _value(data.get("discontinued_operations"))
-        pretax_fact = data.get("pretax_income")
-        pretax_tag = pretax_fact.get("tag") if isinstance(pretax_fact, dict) else None
-        eq_inc = (
-            _value(data.get("equity_method_income"))
-            if pretax_tag == "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
-            else None
-        )
-        net_fact = data.get("net_income")
-        net_tag = net_fact.get("tag") if isinstance(net_fact, dict) else None
+        pretax_tag = _tag(data.get("pretax_income"))
+        eq_inc_raw = _value(data.get("equity_method_income"))
+        eq_inc = eq_inc_raw if pretax_tag == _PRETAX_BEFORE_EQ_TAG else None
+        net_tag = _tag(data.get("net_income"))
         nci_fact = data.get("noncontrolling_interest")
         nci_inc = (
             _value(nci_fact)
@@ -154,10 +196,25 @@ def identities(facts: dict) -> list[dict]:
             else None
         )
         income_residual = pretax - tax + _or_zero(eq_inc) + _or_zero(income_disc) - _or_zero(nci_inc) - net_income
+        if abs(income_residual) > tol and eq_inc is None and eq_inc_raw is not None:
+            if abs(income_residual + eq_inc_raw) <= tol:
+                income_residual = income_residual + eq_inc_raw
+                eq_inc = eq_inc_raw
+        cont_ops = _value(data.get("continuing_ops"))
+        cont_ties = False
+        if cont_ops is not None:
+            cont_res = pretax - tax + _or_zero(eq_inc) - cont_ops
+            if abs(cont_res) <= tol:
+                cont_ties = True
+            elif eq_inc is None and eq_inc_raw is not None and abs(cont_res + eq_inc_raw) <= tol:
+                cont_ties = True
         if abs(income_residual) <= tol:
             status, text = "pass", "income ties"
         elif income_disc is not None:
             status, text = "warn", f"income residual {_plain(income_residual)}"
+        elif cont_ties:
+            status = "warn"
+            text = f"income residual {_plain(income_residual)} (continuing operations tie)"
         else:
             status = "unverifiable"
             text = f"unverifiable (discontinued operations not reported; residual {_plain(income_residual)})"

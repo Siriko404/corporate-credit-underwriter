@@ -16,6 +16,17 @@ UNIT = "USD"
 FY_WINDOW_DAYS = 7
 RULES_PATH = SKILL / "data" / "tag_rules.json"
 
+_EQUITY_INCLUDES_NCI_TAGS = frozenset({
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest",
+})
+_MEZZ_INCLUDES_RNCI_TAGS = frozenset({
+    "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityCommonCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount",
+})
+
 
 def _shift_year(day: str, years: int) -> str:
     value = date.fromisoformat(day)
@@ -112,7 +123,7 @@ def _bridge_total_liabilities(rows: list[dict], no_fact: list[list],
                               accn: str) -> list[dict]:
     """Fill total liabilities from a reported L+E total when no Liabilities tag exists.
 
-    Liabilities = LiabilitiesAndStockholdersEquity - equity - noncontrolling interest.
+    Liabilities = LiabilitiesAndStockholdersEquity - equity - mezzanine - redeemable NCI - NCI.
     Both sides are reported totals, so this is a bridge, never a sum of components.
     """
     by_key = {(row["line"], row["period_end"]): row for row in rows}
@@ -129,17 +140,18 @@ def _bridge_total_liabilities(rows: list[dict], no_fact: list[list],
         mezz = by_key.get(("mezzanine_equity", end))
         if mezz is not None and mezz.get("unit") == total.get("unit"):
             value -= mezz["value"]
+        rnci = by_key.get(("redeemable_nci", end))
+        mezz_covers_rnci = mezz is not None and mezz.get("tag") in _MEZZ_INCLUDES_RNCI_TAGS
+        if rnci is not None and not mezz_covers_rnci and rnci.get("unit") == total.get("unit"):
+            value -= rnci["value"]
+        equity_includes_nci = equity.get("tag") in _EQUITY_INCLUDES_NCI_TAGS
+        nci_bal = by_key.get(("nci_balance", end))
         nci = by_key.get(("noncontrolling_interest", end))
-        equity_includes_nci = (
-            equity.get("tag") == "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"
-        )
-        if (
-            nci is not None
-            and nci.get("period_start") is None
-            and not equity_includes_nci
-            and nci.get("unit") == total.get("unit")
-        ):
-            value -= nci["value"]
+        if not equity_includes_nci:
+            if nci_bal is not None and nci_bal.get("unit") == total.get("unit"):
+                value -= nci_bal["value"]
+            elif nci is not None and nci.get("period_start") is None and nci.get("unit") == total.get("unit"):
+                value -= nci["value"]
         bridged.append({
             "id": "X_total_liabilities_{0}".format(end[:4]),
             "kind": "xbrl",

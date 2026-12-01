@@ -14,6 +14,7 @@ TOTAL_CAP = 150000
 
 BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "title", "center",
          "blockquote", "pre", "ul", "ol"}
+_EXHIBIT_TABLE = re.compile(r"Row:\s*Exhibit\s*(?:No\.?|Number)\s*\|", re.I)
 
 
 def _load(name: str) -> dict:
@@ -246,6 +247,10 @@ def _injected(text: str) -> bool:
     return any(rule.search(text) for rule in _INJECTION)
 
 
+def _is_exhibit_table(block: dict) -> bool:
+    return bool(block.get("is_table")) and bool(_EXHIBIT_TABLE.search(block.get("text") or ""))
+
+
 def _stamp(meta: dict, filing: str) -> dict:
     part = meta.get(filing) if isinstance(meta.get(filing), dict) else {}
     return {
@@ -320,6 +325,7 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
     compiled = _compile(keywords if keywords is not None else CATEGORY_KEYWORDS)
     result = {"passages": [], "set_aside": [], "cut": []}
     prepared = []
+    seen = set()
 
     for filing, items in (("latest", latest or []), ("prior", prior or [])):
         stamp = _stamp(meta, filing)
@@ -338,10 +344,16 @@ def cut(latest: list, prior: list | None, meta: dict | None = None, *,
             category = _category(text, compiled)
             if category is None or filing == "prior" and category != 2:
                 continue
+            dedup_key = (filing, common.norm_space(text))
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
             rows = block.get("rows") or []
             truncated_text = text
             omitted = None
-            if block.get("is_table") and len(rows) > max_rows:
+            if _is_exhibit_table(block):
+                truncated_text = "[OMITTED: exhibit index table]"
+            elif block.get("is_table") and len(rows) > max_rows:
                 rows = rows[:max_rows]
                 truncated_text = _render_rows(rows)
                 omitted = (block["line_start"], block["line_end"])

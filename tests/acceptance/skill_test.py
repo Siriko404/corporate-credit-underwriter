@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -371,6 +372,26 @@ def is_transient_provider_error(log: str) -> bool:
     return any(pat in low for pat in _TRANSIENT_PATTERNS)
 
 
+_USAGE_LIMIT_PATTERNS = (
+    "usage limit",
+    "quota exceeded",
+    "exceeded your current quota",
+    "billing hard limit",
+    "credit balance is too low",
+    "out of credits",
+    "daily limit reached",
+    "monthly limit reached",
+    "spend limit",
+    "token quota",
+    "insufficient_quota",
+)
+
+
+def is_usage_limit_error(log: str) -> bool:
+    low = (log or "").casefold()
+    return any(pat in low for pat in _USAGE_LIMIT_PATTERNS)
+
+
 def opencode_permission_config(*, cross_only: bool = False) -> dict:
     """OpenCode permission config denying external directories, web tools, and non-skill shell commands."""
     if cross_only:
@@ -665,14 +686,16 @@ def _norm_covenant_name(name):
     stripped = re.sub(r"\s*\([^)]*\)\s*$", "", text).strip()
     if stripped:
         text = stripped
+    text = re.sub(r"\s*/\s*", "/", text)
+    text = re.sub(r"\s*-\s*", "-", text)
     changed = True
     while changed:
         changed = False
-        for prefix in ("the ", "a ", "ratio of ", "minimum ", "maximum ", "min ", "max "):
+        for prefix in ("the ", "a ", "ratio of ", "minimum ", "maximum ", "min ", "max ", "consolidated "):
             if text.startswith(prefix) and len(text) > len(prefix):
                 text = text[len(prefix):].strip()
                 changed = True
-        for suffix in (" minimum", " maximum", " min", " max"):
+        for suffix in (" minimum", " maximum", " min", " max", " test", " requirement"):
             if text.endswith(suffix) and len(text) > len(suffix):
                 text = text[:-len(suffix)].strip()
                 changed = True
@@ -868,8 +891,10 @@ def cross_read_prompt(ticker):
     return (
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
-        "Extract EVERY current covenant with numeric level in every passage (maintenance, liquidity, step-ups, incurrence/basket ratio tests), one row per covenant/level. "
-        "Clean name without parenthetical agreement tag. Skip repaid/terminated agreements, negative covenants without numeric level, default/prepayment triggers, pricing-grid/applicable-margin step-downs. "
+        "Extract EVERY current covenant with numeric level. INCLUDE: active financial maintenance, minimum liquidity/cash, and financial ratio incurrence/springing covenants "
+        "(step-down/step-up schedules: current/latest-period level only, 1 row per covenant); clean name without parenthetical agreement tag. "
+        "EXCLUDE: repaid/terminated deals, non-numeric negative covenants, default/prepayment triggers, pricing-grid/margin step-downs, "
+        "dollar-amount negative-covenant baskets (acquisitions, buybacks, restricted payments/dividends), non-financial collateral/LC/endowment/royalty pledges. "
         'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
         '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
         '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'
@@ -920,11 +945,15 @@ def cross_read(project, ticker, model, spawn, *, env=None, timeout=RUN_TIMEOUT):
                 (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
                 return {**empty, "reason": f"agent failed: {type(exc).__name__}"}
             code = _exit_code(result)
-            logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{_agent_log(result)}")
+            attempt_log = _agent_log(result)
+            logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{attempt_log}")
             if cross_rows_iso.is_file():
                 shutil.copy2(cross_rows_iso, rows_path)
             if rows_path.is_file():
                 break
+            if (isinstance(result, dict) and result.get("usage_limit")) or is_usage_limit_error(attempt_log):
+                (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
+                return {**empty, "exit": code, "reason": "usage_limit"}
     (run / "cross_agent.log").write_text("".join(logs), encoding="utf-8", newline="\n")
     if not rows_path.is_file():
         return {**empty, "exit": code, "reason": "no cross_rows.json"}
@@ -1141,6 +1170,7 @@ def _spawn_with_watchdog(argv, cwd, env, timeout=RUN_TIMEOUT, stall_timeout=STAL
     start = time.monotonic()
     last_output = start
     stalled = False
+    usage_limit = False
     fds = [proc.stdout, proc.stderr]
     try:
         while fds:
@@ -1170,16 +1200,27 @@ def _spawn_with_watchdog(argv, cwd, env, timeout=RUN_TIMEOUT, stall_timeout=STAL
                     out_chunks.append(chunk)
                 else:
                     err_chunks.append(chunk)
+                if is_usage_limit_error(chunk.decode("utf-8", errors="replace")):
+                    usage_limit = True
+                    proc.kill()
+                    fds.clear()
+                    break
         proc.wait(timeout=5)
     finally:
         for s in (proc.stdout, proc.stderr):
             if s:
                 s.close()
+    out_text = b"".join(out_chunks).decode("utf-8", errors="replace")
+    err_text = b"".join(err_chunks).decode("utf-8", errors="replace")
+    if not usage_limit and is_usage_limit_error(out_text + "\n" + err_text):
+        usage_limit = True
+    exit_val = -2 if usage_limit else (-1 if stalled else proc.returncode)
     return {
-        "exit": proc.returncode if not stalled else -1,
-        "stdout": b"".join(out_chunks).decode("utf-8", errors="replace"),
-        "stderr": b"".join(err_chunks).decode("utf-8", errors="replace"),
+        "exit": exit_val,
+        "stdout": out_text,
+        "stderr": err_text,
         "stalled": stalled,
+        "usage_limit": usage_limit,
     }
 
 
@@ -1241,8 +1282,17 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
             fetch_exit = read_fetch_exit(run, log)
             has_failed_md = (run / "FAILED.md").is_file()
             attempt_logs.append(f"=== attempt {attempt + 1} (exit {code}) ===\n{log}")
-            stalled = bool(isinstance(output, dict) and output.get("stalled")) and not has_failed_md and not (run / "checked.json").is_file()
-            transient = is_transient_provider_error(log) and not has_failed_md
+            usage_limit = (
+                bool(isinstance(output, dict) and output.get("usage_limit"))
+                or (is_usage_limit_error(log) and not has_failed_md)
+            )
+            stalled = (
+                not usage_limit
+                and bool(isinstance(output, dict) and output.get("stalled"))
+                and not has_failed_md
+                and not (run / "checked.json").is_file()
+            )
+            transient = not usage_limit and is_transient_provider_error(log) and not has_failed_md
             if (transient or stalled) and attempt + 1 < attempts_limit:
                 delay = backoff[min(attempt, len(backoff) - 1)] if backoff else 0
                 if delay:
@@ -1255,7 +1305,15 @@ def run_input(case, *, model, cross_model, spawn, install_fn=None, now=None, env
                 combined_output["stderr"] = ""
 
             spend_usd = read_opencode_spend(child_env.get("XDG_DATA_HOME"))
-            if stalled:
+            if usage_limit:
+                result = {
+                    "input": case["input"], "kind": case.get("kind") or "in_scope",
+                    "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
+                    "attempts": attempt + 1, "stalls": 0, "spend_usd": spend_usd,
+                    "checks": {"usage_limit": {"pass": False}},
+                    "pass": False, "failure_class": "usage_limit",
+                }
+            elif stalled:
                 result = {
                     "input": case["input"], "kind": case.get("kind") or "in_scope",
                     "exit": code, "agent_exit": code, "fetch_exit": fetch_exit,
@@ -1475,19 +1533,30 @@ def main(argv=None, *, fetch=None, spawn=None, runner=None, now=None, warmup=Non
     do_warmup = (warmup if warmup is not None else (not args.no_warmup and spawn is None and runner is None))
     if do_warmup and cases:
         warmup_agent(args.agent_model, agent)
+    abort_event = threading.Event()
+
+    def _run_case(case):
+        if abort_event.is_set():
+            return {
+                "input": case["input"], "kind": case.get("kind") or "in_scope",
+                "exit": -2, "agent_exit": -2, "fetch_exit": None,
+                "attempts": 0, "stalls": 0, "spend_usd": 0.0,
+                "checks": {"usage_limit": {"pass": False}},
+                "pass": False, "failure_class": "usage_limit",
+            }
+        res = (
+            work(case, model=args.agent_model, cross_model=args.cross_model,
+                 spawn=agent, now=now, out=out, timeout=args.timeout)
+            if runner is None
+            else work(case, model=args.agent_model, cross_model=args.cross_model,
+                      spawn=agent, now=now, out=out)
+        )
+        if isinstance(res, dict) and res.get("failure_class") == "usage_limit":
+            abort_event.set()
+        return res
+
     with ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
-        futures = [
-            pool.submit(
-                work, case, model=args.agent_model,
-                cross_model=args.cross_model, spawn=agent, now=now,
-                out=out, timeout=args.timeout,
-            ) if runner is None else pool.submit(
-                work, case, model=args.agent_model,
-                cross_model=args.cross_model, spawn=agent, now=now,
-                out=out,
-            )
-            for case in cases
-        ]
+        futures = [pool.submit(_run_case, case) for case in cases]
         results = [future.result() for future in futures]
     for item in results:
         if isinstance(item, dict):
