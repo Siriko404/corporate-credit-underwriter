@@ -230,6 +230,10 @@ def build_sources(ctx: dict, led: Ledger, rendered: str) -> dict:
     pd_table = data.get("pd_table.json") or {}
     if not pd_table.get("categories") and pd_table.get("pd"):
         pd_table["categories"] = pd_table["pd"]
+    literals = list(_fixed_literals())
+    borrower_name = ((ctx.get("meta") or {}).get("name") or "").strip()
+    if borrower_name:
+        literals.append(f"- Borrower: {borrower_name}")
     return {
         "facts": ctx.get("facts") or {},
         "kept": {row["id"]: row for row in kept if row.get("id")},
@@ -237,7 +241,7 @@ def build_sources(ctx: dict, led: Ledger, rendered: str) -> dict:
         "data": data,
         "ledger": led.entries,
         "labels": labels,
-        "literals": _fixed_literals(),
+        "literals": literals,
     }
 
 

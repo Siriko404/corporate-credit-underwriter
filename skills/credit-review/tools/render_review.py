@@ -55,7 +55,7 @@ _PERCENT_RATIOS = frozenset({
     "gross_margin", "ebitda_margin", "revenue_growth", "fcf_to_debt",
 })
 _RATE_NUMBER = re.compile(
-    r"(?<![A-Za-z0-9_])(?P<num>(?:(?<![A-Za-z0-9])-)?\d[\d,]*(?:\.\d+)?)(?P<unit>\s*(?:%|bps))?",
+    r"(?<![A-Za-z0-9_])(?P<num>(?:(?<![A-Za-z0-9])-)?\d[\d,]*(?:\.\d+)?)(?P<unit>\s*(?:%|bps|:1(?:\.0+)?(?![\d.])|to\s+1(?:\.0+)?(?![\d.])))?",
     re.I,
 )
 _NUMBER_UNIT = re.compile(
@@ -133,7 +133,7 @@ def _with_suffix(text: str, suffix: str) -> str:
     return f"{head}{suffix} [{marker}"
 
 
-_RATIO_SUFFIX = re.compile(r"\d(?:\.\d+)?\s*(?:x|:1|to\s+1(?:\.0+)?)(?![A-Za-z0-9])", re.I)
+_RATIO_SUFFIX = re.compile(r"\d(?:\.\d+)?\s*(?:x|:1(?:\.0+)?(?![\d.])|to\s+1(?:\.0+)?(?![\d.]))(?![A-Za-z0-9])", re.I)
 _BARE_FIG = re.compile(
     r"[\$\s\-\+\(\)\d,\.]+(?:x|:1|%|\s+(?:dollars?|thousands?|millions?|billions?|bps))?",
     re.I,
@@ -148,11 +148,14 @@ def _is_bare_figure(text: str) -> bool:
 def _is_quote_span(text: str, row: dict | None) -> bool:
     if not isinstance(row, dict):
         return False
-    quote = row.get("quote")
-    if not isinstance(quote, str) or not quote.strip():
-        return False
     needle = common.norm_space(text).casefold()
-    return bool(needle) and needle in common.norm_space(quote).casefold()
+    if not needle:
+        return False
+    for key in ("quote", "reported_quote"):
+        quote = row.get(key)
+        if isinstance(quote, str) and quote.strip() and needle in common.norm_space(quote).casefold():
+            return True
+    return False
 
 
 def _verbatim_cell(led, text, marker: str, row: dict | None = None) -> str:
@@ -229,8 +232,18 @@ def _rate_text_fig(led, text, marker: str, row: dict | None = None) -> str:
     def replace(match):
         token = match.group("num")
         places = len(token.partition(".")[2]) if "." in token else 0
-        unit = (match.group("unit") or "").strip().lower()
-        suffix = "%" if unit == "%" else " bps" if unit == "bps" else ""
+        unit = (match.group("unit") or "").strip()
+        low = unit.lower()
+        if low == "%":
+            suffix = "%"
+        elif low == "bps":
+            suffix = " bps"
+        elif low.startswith(":"):
+            suffix = unit
+        elif low.startswith("to "):
+            suffix = f" {unit}"
+        else:
+            suffix = ""
         shown = led.fig(Decimal(token.replace(",", "")), places, marker, "num")
         return _with_suffix(shown, suffix)
 

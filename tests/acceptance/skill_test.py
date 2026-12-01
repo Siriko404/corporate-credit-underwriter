@@ -649,6 +649,8 @@ def downside_problems(kept, ratios=None, rows=None):
         by_name.setdefault(common.norm_space(str(row.get("name") or "")).casefold(), row)
     problems = []
     for row in kept:
+        if (row.get("filing") or "latest") == "prior":
+            continue
         if not is_ebitda_covenant(row):
             continue
         name = verdict._name(row)

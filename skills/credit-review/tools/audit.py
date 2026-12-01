@@ -18,7 +18,7 @@ _MARKER = re.compile(
 )
 _NUM = re.compile(
     r"(?P<open>\()?\s*(?P<sign>(?<![A-Za-z0-9])-(?!\s))?(?:\$\s*)?(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
-    r"(?P<suffix>x|:1|%|to\s+1(?:\.0+)?)?\s*(?P<close>\))?",
+    r"(?P<suffix>x|:1(?:\.0+)?(?![\d.])|%|to\s+1(?:\.0+)?(?![\d.]))?\s*(?P<close>\))?",
     re.I,
 )
 _MONTHS = (
@@ -120,6 +120,10 @@ def _row_numbers(row):
             out.append(Decimal(str(value)))
         elif isinstance(value, str):
             out.extend(common.numbers_in(value))
+            for m in re.finditer(r"\(\s*(\d[\d,]*(?:\.\d+)?)\s*%\s*\)", value):
+                num = _decimal(m.group(1).replace(",", ""))
+                if num is not None:
+                    out.append(num)
     return out
 
 
@@ -202,16 +206,17 @@ def _check_entry_source(marker, entry, values):
 
 
 def _is_verbatim_quote_span(span: str, row: dict) -> bool:
-    """True when span is a non-empty verbatim substring of the row's source quote."""
+    """True when span is a non-empty verbatim substring of the row's source quote(s)."""
     if not isinstance(row, dict):
-        return False
-    quote = row.get("quote")
-    if not isinstance(quote, str) or not quote.strip():
         return False
     needle = common.norm_space(span).casefold()
     if not needle:
         return False
-    return needle in common.norm_space(quote).casefold()
+    for key in ("quote", "reported_quote"):
+        quote = row.get(key)
+        if isinstance(quote, str) and quote.strip() and needle in common.norm_space(quote).casefold():
+            return True
+    return False
 
 
 def _try_consume_verbatim(line: str, seg_start: int, seg_end: int, masked: list[str],
