@@ -55,6 +55,30 @@ class IdentityMezzanineTest(unittest.TestCase):
         self.assertEqual(res[0]["status"], "unverifiable")
         self.assertEqual(res[0]["residual"], Decimal(100000))
 
+    def test_nci_income_closes_net_income_loss_identity(self):
+        facts = {
+            "2025": {
+                "total_assets": {"value": 1000000, "unit": "USD"},
+                "total_liabilities": {"value": 600000, "unit": "USD"},
+                "total_equity": {"value": 400000, "unit": "USD"},
+                "pretax_income": {"value": 200000, "unit": "USD"},
+                "income_tax": {"value": 50000, "unit": "USD"},
+                "noncontrolling_interest": {
+                    "value": 20000,
+                    "unit": "USD",
+                    "tag": "NetIncomeLossAttributableToNoncontrollingInterest",
+                },
+                "net_income": {
+                    "value": 130000,
+                    "unit": "USD",
+                    "tag": "NetIncomeLoss",
+                },
+            }
+        }
+        res = {r["check"]: r for r in checks51.identities(facts)}
+        self.assertEqual(res["income"]["status"], "pass")
+        self.assertEqual(res["income"]["residual"], Decimal(0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -869,7 +869,7 @@ def cross_read_prompt(ticker):
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
         "Extract EVERY current covenant with numeric level in every passage (maintenance, liquidity, step-ups, incurrence/basket ratio tests), one row per covenant/level. "
-        "Clean name without parenthetical agreement tag. Skip repaid/terminated agreements, negative covenants without numeric level, default/prepayment triggers. "
+        "Clean name without parenthetical agreement tag. Skip repaid/terminated agreements, negative covenants without numeric level, default/prepayment triggers, pricing-grid/applicable-margin step-downs. "
         'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
         '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
         '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'

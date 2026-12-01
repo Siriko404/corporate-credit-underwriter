@@ -143,7 +143,17 @@ def identities(facts: dict) -> list[dict]:
             if pretax_tag == "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"
             else None
         )
-        income_residual = pretax - tax + _or_zero(eq_inc) + _or_zero(income_disc) - net_income
+        net_fact = data.get("net_income")
+        net_tag = net_fact.get("tag") if isinstance(net_fact, dict) else None
+        nci_fact = data.get("noncontrolling_interest")
+        nci_inc = (
+            _value(nci_fact)
+            if net_tag == "NetIncomeLoss"
+            and isinstance(nci_fact, dict)
+            and nci_fact.get("tag") == "NetIncomeLossAttributableToNoncontrollingInterest"
+            else None
+        )
+        income_residual = pretax - tax + _or_zero(eq_inc) + _or_zero(income_disc) - _or_zero(nci_inc) - net_income
         if abs(income_residual) <= tol:
             status, text = "pass", "income ties"
         elif income_disc is not None:
