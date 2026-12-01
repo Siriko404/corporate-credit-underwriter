@@ -891,10 +891,10 @@ def cross_read_prompt(ticker):
     return (
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
-        "Extract EVERY current covenant with numeric level. INCLUDE: active financial maintenance, minimum liquidity/cash, and financial ratio incurrence/springing covenants "
+        "Extract EVERY current debt covenant with numeric level. INCLUDE: active debt financial maintenance, minimum liquidity/cash, and financial ratio incurrence/springing covenants "
         "(step-down/step-up schedules: current/latest-period level only, 1 row per covenant); clean name without parenthetical agreement tag. "
-        "EXCLUDE: repaid/terminated deals, non-numeric negative covenants, default/prepayment triggers, pricing-grid/margin step-downs, "
-        "dollar-amount negative-covenant baskets (acquisitions, buybacks, restricted payments/dividends), non-financial collateral/LC/endowment/royalty pledges. "
+        "EXCLUDE: repaid/terminated deals, non-numeric negative covenants, default/prepayment triggers, pricing-grid/margin step-downs, min-borrowing/utilization fee floors, "
+        "stock-exchange listing rules (Nasdaq/NYSE), dollar-amount negative-covenant baskets (acquisitions, buybacks, restricted payments/dividends), non-financial collateral/LC/endowment/royalty pledges. "
         'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
         '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
         '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'
