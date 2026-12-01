@@ -208,6 +208,13 @@ def identities(facts: dict) -> list[dict]:
                 cont_ties = True
             elif eq_inc is None and eq_inc_raw is not None and abs(cont_res + eq_inc_raw) <= tol:
                 cont_ties = True
+        sign_inverted = (
+            net_income != _ZERO
+            and (
+                abs(pretax - tax + net_income) <= tol
+                or abs(pretax + tax + net_income) <= tol
+            )
+        )
         if abs(income_residual) <= tol:
             status, text = "pass", "income ties"
         elif income_disc is not None:
@@ -215,6 +222,9 @@ def identities(facts: dict) -> list[dict]:
         elif cont_ties:
             status = "warn"
             text = f"income residual {_plain(income_residual)} (continuing operations tie)"
+        elif sign_inverted:
+            status = "warn"
+            text = f"income residual {_plain(income_residual)} (XBRL sign inversion)"
         else:
             status = "unverifiable"
             text = f"unverifiable (discontinued operations not reported; residual {_plain(income_residual)})"

@@ -191,7 +191,10 @@ def table(kept: list[dict], ratios: dict, *, missing_inputs: set[str] | None = N
         if not_scaled:
             falls, breach, label = _not_computed(_NOT_EBITDA), {}, "not earnings-scaled"
         elif base is None:
-            reason = _omitted_reason(direction, missing_inputs) or _NO_BASE
+            reason = _omitted_reason(direction, missing_inputs)
+            if not reason and missing_inputs is not None and reported is None:
+                reason = "not computed (filing omits reported ratio and GAAP coverage/leverage inputs)"
+            reason = reason or _NO_BASE
             falls, breach, label = _not_computed(reason), {}, reason
         else:
             falls, breach = _scaled_falls(base, direction, unit, level)
