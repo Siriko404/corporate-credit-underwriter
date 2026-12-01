@@ -651,6 +651,10 @@ def downside_problems(kept, ratios=None, rows=None):
     for row in kept:
         if (row.get("filing") or "latest") == "prior":
             continue
+        if verdict.to_decimal(row.get("level")) is None:
+            continue
+        if row.get("springing") and row.get("trigger_met") == "no":
+            continue
         if not is_ebitda_covenant(row):
             continue
         name = verdict._name(row)
@@ -683,11 +687,22 @@ def _norm_level(level):
     return format(normalized, "f")
 
 
-def _norm_covenant_name(name):
+_MONEY_UNIT_SCALE = {
+    "dollars": Decimal(1),
+    "thousands": Decimal(1000),
+    "millions": Decimal(1000000),
+    "billions": Decimal(1000000000),
+}
+
+
+def _norm_covenant_name(name, facility=None):
     text = common.norm_space(str(name or "")).casefold()
     stripped = re.sub(r"\s*\([^)]*\)\s*$", "", text).strip()
     if stripped:
         text = stripped
+    fac = common.norm_space(str(facility or "")).casefold()
+    if fac and text.startswith(fac + " ") and len(text) > len(fac) + 1:
+        text = text[len(fac):].strip()
     text = re.sub(r"\s*/\s*", "/", text)
     text = re.sub(r"\s*-\s*", "-", text)
     changed = True
@@ -701,6 +716,9 @@ def _norm_covenant_name(name):
             if text.endswith(suffix) and len(text) > len(suffix):
                 text = text[:-len(suffix)].strip()
                 changed = True
+        if text.endswith(" covenant") and len(text[:-9].split()) >= 2:
+            text = text[:-9].strip()
+            changed = True
     return text
 
 
@@ -714,7 +732,10 @@ def _quotes_match(q1, q2):
 
 def covenant_signature(row):
     level = verdict.to_decimal(row.get("level"))
-    return (_norm_covenant_name(row.get("name")), _norm_level(level))
+    unit = common.norm_space(str(row.get("unit") or "")).casefold()
+    if level is not None and unit in _MONEY_UNIT_SCALE:
+        level = level * _MONEY_UNIT_SCALE[unit]
+    return (_norm_covenant_name(row.get("name"), row.get("facility")), _norm_level(level))
 
 
 def _current_covenants(rows):
@@ -802,8 +823,16 @@ def cross_compare(kept_rows, cross_rows, *, set_aside=None):
         err = _validate_cross_row(row)
         if err is not None:
             invalid_rows.append({"index": idx, "error": err})
-    kept_covs = _current_covenants(kept_rows)
+    raw_kept_covs = _current_covenants(kept_rows)
     cross_covs = _current_covenants(cross_rows)
+    kept_covs = []
+    seen_kept = set()
+    for row in raw_kept_covs:
+        sig = covenant_signature(row)
+        if sig in seen_kept:
+            continue
+        seen_kept.add(sig)
+        kept_covs.append(row)
     kept = [covenant_signature(row) for row in kept_covs]
 
     # Deduplicate cross rows by normalized signature, retaining all quotes per signature
@@ -893,10 +922,10 @@ def cross_read_prompt(ticker):
     return (
         f"/credit-review {ticker}: READ step only per SKILL.md. "
         "Read all passages in credit-review/run/passages.md. "
-        "Extract EVERY current debt covenant with numeric level. INCLUDE: active debt financial maintenance, minimum liquidity/cash, and financial ratio incurrence/springing covenants "
+        "Extract EVERY current debt covenant with numeric level. INCLUDE: active debt financial maintenance, minimum liquidity/cash, and springing financial maintenance covenants "
         "(step-down/step-up schedules: current/latest-period level only, 1 row per covenant); clean name without parenthetical agreement tag. "
         "EXCLUDE: repaid/terminated deals, non-numeric negative covenants, default/prepayment triggers, pricing-grid/margin step-downs, min-borrowing/utilization fee floors, "
-        "stock-exchange listing rules (Nasdaq/NYSE), dollar-amount negative-covenant baskets (acquisitions, buybacks, restricted payments/dividends), non-financial collateral/LC/endowment/royalty pledges. "
+        "stock-exchange listing rules (Nasdaq/NYSE), negative-covenant baskets/conditions (acquisitions, buybacks, restricted payments/dividends/distributions, even with a ratio test), non-financial collateral/LC/endowment/royalty pledges. "
         'Row schema: {"passage_id":"P#","kind":"covenant","quote":"verbatim","name":str,"type":"maximum"|"minimum",'
         '"basis":"earnings"|"balance_sheet"|"other","level":number|null,"reported":number|null,'
         '"unit":"ratio"|"dollars"|"thousands"|"millions"|"billions"|"percent","period_end":"YYYY-MM-DD"|null,'
