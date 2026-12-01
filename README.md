@@ -31,6 +31,16 @@ Live-tested agents (each entry is followed by the exact model ID and test date, 
 Codex is installed by install.py but not tested live.
 Opus is not a tested agent.
 
+## Example outputs
+
+Real, citation-audited outputs from live SEC EDGAR 10-K runs are included under `examples/`:
+
+| Company | Verdict | Credit Review | Term Sheet |
+|---|---|---|---|
+| **SMG** (Scotts Miracle-Gro) | `renew (rule line 5)` | [review_SMG.md](examples/SMG/review_SMG.md) | [termsheet_SMG.md](examples/SMG/termsheet_SMG.md) |
+| **MTD** (Mettler-Toledo) | `renew with conditions (rule line 3)` | [review_MTD.md](examples/MTD/review_MTD.md) | [termsheet_MTD.md](examples/MTD/termsheet_MTD.md) |
+| **HALO** (Halozyme Therapeutics) | `incomplete (no recommendation) (rule line 4)` | [review_HALO.md](examples/HALO/review_HALO.md) | [termsheet_HALO.md](examples/HALO/termsheet_HALO.md) |
+
 ## Data rights
 
 No licensed data, trained weights, or 17g-7 histories are shipped. See `docs/DATA-RIGHTS.md`.
